@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronLeft, Menu, Moon, Package, Phone, Search, ShoppingCart, Sun, X } from 'lucide-react';
+import { ChevronDown, ChevronLeft, Menu, Moon, Phone, Search, ShoppingCart, Sun, Truck, User, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import {
   DEFAULT_SITE_SETTINGS,
@@ -25,6 +25,8 @@ interface HeaderProps {
   onOpenCart?: () => void;
   customerLoggedIn?: boolean;
   onNavigateOrders?: () => void;
+  onNavigateAccount?: () => void;
+  onNavigateTrackOrder?: () => void;
   storeContact?: StoreContactSettings;
 }
 
@@ -43,6 +45,8 @@ export function Header({
   onOpenCart,
   customerLoggedIn = false,
   onNavigateOrders,
+  onNavigateAccount,
+  onNavigateTrackOrder,
   storeContact = DEFAULT_SITE_SETTINGS.storeContact,
 }: HeaderProps) {
   const [megaOpen, setMegaOpen] = useState(false);
@@ -249,11 +253,23 @@ export function Header({
           <span className="truncate">
             تضمین اصالت کالا و گارانتی معتبر · مشاوره تخصصی اسمبل و خرید قطعات سخت‌افزار
           </span>
-          {storeContact.workingHours && (
-            <span className="hidden sm:inline text-slate-400 tabular-nums whitespace-nowrap shrink-0">
-              پاسخ‌گویی: {storeContact.workingHours}
-            </span>
-          )}
+          <div className="hidden sm:flex items-center gap-4 shrink-0">
+            {onNavigateTrackOrder && (
+              <button
+                type="button"
+                onClick={onNavigateTrackOrder}
+                className="inline-flex items-center gap-1.5 text-slate-300 hover:text-emerald-400 transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <Truck className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
+                <span>پیگیری سفارش</span>
+              </button>
+            )}
+            {storeContact.workingHours && (
+              <span className="text-slate-400 tabular-nums whitespace-nowrap">
+                پاسخ‌گویی: {storeContact.workingHours}
+              </span>
+            )}
+          </div>
         </div>
       </div>
 
@@ -364,16 +380,18 @@ export function Header({
               )}
             </button>
 
-            {customerLoggedIn && onNavigateOrders && (
+            {(onNavigateAccount || (customerLoggedIn && onNavigateOrders)) && (
               <button
                 type="button"
-                onClick={onNavigateOrders}
-                title="سفارش‌های من"
-                aria-label="مشاهده سفارش‌های من"
+                onClick={onNavigateAccount ?? onNavigateOrders}
+                title={customerLoggedIn ? 'حساب کاربری و سفارش‌ها' : 'ورود / حساب کاربری'}
+                aria-label={customerLoggedIn ? 'حساب کاربری و سفارش‌ها' : 'ورود به حساب کاربری'}
                 className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[#283448] bg-[#1B2434] px-2.5 text-xs font-medium text-slate-200 hover:border-emerald-500/70 hover:text-emerald-400 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
-                <Package className="w-4 h-4" aria-hidden="true" />
-                <span className="hidden lg:inline">سفارش‌ها</span>
+                <User className="w-4 h-4 text-emerald-400" aria-hidden="true" />
+                <span className="hidden lg:inline">
+                  {customerLoggedIn ? 'حساب من' : 'حساب کاربری'}
+                </span>
               </button>
             )}
 

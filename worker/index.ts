@@ -1,6 +1,11 @@
 import { handleApiRequest } from '../server/api';
 import type { D1DatabaseLike, ServerEnvConfig } from '../server/db-types';
-import { handleSeoRequest, isAdminRoutePath, isSeoManagedPath } from '../server/seo';
+import {
+  handleSeoRequest,
+  isAdminRoutePath,
+  isPrivateNoIndexPath,
+  isSeoManagedPath,
+} from '../server/seo';
 
 type D1Database = D1DatabaseLike;
 interface Fetcher {
@@ -56,7 +61,7 @@ export default {
       }
     }
 
-    if (isAdminRoutePath(url.pathname)) {
+    if (isAdminRoutePath(url.pathname) || isPrivateNoIndexPath(url.pathname)) {
       const assetRes = (await env.ASSETS.fetch(
         request as unknown as Parameters<Fetcher['fetch']>[0]
       )) as unknown as Response;

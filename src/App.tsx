@@ -3,14 +3,17 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { AdminBannerManager } from './components/AdminBannerManager';
 import { CartDrawer } from './components/CartDrawer';
 import { CheckoutPage } from './components/CheckoutPage';
+import { CustomerAccountPage } from './components/CustomerAccountPage';
 import { FilterSidebar } from './components/FilterSidebar';
 import { Footer } from './components/Footer';
 import { Header } from './components/Header';
 import { HeroBannerSlider } from './components/HeroBannerSlider';
+import { AboutPage, ContactPage, WarrantyPage } from './components/InfoPages';
 import { MockPaymentPage } from './components/MockPaymentPage';
 import { ConsultationModal, OrderInquiryModal } from './components/Modals';
 import { MyOrdersPage } from './components/MyOrdersPage';
 import { OrderResultPage } from './components/OrderResultPage';
+import { OrderTrackPage } from './components/OrderTrackPage';
 import { ProductCard } from './components/ProductCard';
 import { ProductDetailPage } from './components/ProductDetailPage';
 import { SortToolbar } from './components/SortToolbar';
@@ -260,8 +263,21 @@ export default function App() {
   const isMockPaymentPage = normalizedPath === '/payment/mock';
   const isOrderResultPage = normalizedPath === '/order-result';
   const isOrdersPage = normalizedPath === '/orders';
-  const isUtilityPage = isCheckoutPage || isMockPaymentPage || isOrderResultPage || isOrdersPage;
-  const productSlug = isAdminPage || isUtilityPage ? null : extractProductSlugFromPath(pathname);
+  const isAccountPage = normalizedPath === '/account';
+  const isTrackOrderPage = normalizedPath === '/track-order';
+  const isAboutPage = normalizedPath === '/about';
+  const isContactPage = normalizedPath === '/contact';
+  const isWarrantyPage = normalizedPath === '/warranty';
+  const isInfoPage = isAboutPage || isContactPage || isWarrantyPage;
+  const isUtilityPage =
+    isCheckoutPage ||
+    isMockPaymentPage ||
+    isOrderResultPage ||
+    isOrdersPage ||
+    isAccountPage ||
+    isTrackOrderPage;
+  const productSlug =
+    isAdminPage || isUtilityPage || isInfoPage ? null : extractProductSlugFromPath(pathname);
 
   useEffect(() => {
     if (typeof document === 'undefined') return;
@@ -279,7 +295,11 @@ export default function App() {
             ? 'درگاه پرداخت آزمایشی | اگزو تک'
             : isOrderResultPage
               ? 'نتیجه پرداخت سفارش | اگزو تک'
-              : 'سفارش‌های من | اگزو تک';
+              : isAccountPage
+                ? 'حساب کاربری و سفارش‌ها | اگزو تک'
+                : isTrackOrderPage
+                  ? 'پیگیری وضعیت سفارش | اگزو تک'
+                  : 'سفارش‌های من | اگزو تک';
       let robotsEl = existingRobots;
       if (!robotsEl) {
         robotsEl = document.createElement('meta');
@@ -296,6 +316,25 @@ export default function App() {
       } else {
         existingRobots.remove();
       }
+    }
+
+    if (isInfoPage) {
+      const infoTitle = isAboutPage
+        ? 'درباره اگزو تک | فروشگاه تخصصی سخت‌افزار و تجهیزات گیمینگ'
+        : isContactPage
+          ? 'تماس با اگزو تک | مشاوره خرید و پشتیبانی سفارش‌ها'
+          : 'شرایط گارانتی، تضمین اصالت کالا و نحوه ارسال | اگزو تک';
+      const infoDesc = isAboutPage
+        ? 'آشنایی با فروشگاه تخصصی سخت‌افزار اگزو تک، استانداردهای اصالت کالا، قیمت‌گذاری شفاف و خدمات مشاوره خرید قطعات کامپیوتر و گیمینگ.'
+        : isContactPage
+          ? 'راه‌های ارتباطی مستقیم با فروشگاه تخصصی اگزو تک شامل تلفن فروش، ساعات پاسخ‌گویی، نشانی و پیام‌رسان‌های واتساپ و تلگرام.'
+          : 'بررسی شرایط گارانتی معتبر، مهلت ۷ روزه بررسی سلامت فنی، تضمین اصالت کالا و نحوه بسته‌بندی و ارسال سفارش‌ها در اگزو تک.';
+      document.title = infoTitle;
+      const metaDesc = document.querySelector('meta[name="description"]');
+      if (metaDesc) {
+        metaDesc.setAttribute('content', infoDesc);
+      }
+      return;
     }
 
     if (productSlug) return;
@@ -326,10 +365,16 @@ export default function App() {
   }, [
     isAdminPage,
     isUtilityPage,
+    isInfoPage,
+    isAboutPage,
+    isContactPage,
+    isWarrantyPage,
     isCheckoutPage,
     isMockPaymentPage,
     isOrderResultPage,
     isOrdersPage,
+    isAccountPage,
+    isTrackOrderPage,
     productSlug,
     selectedCategory,
     selectedBrand,
@@ -397,10 +442,15 @@ export default function App() {
       const isNonCatalog =
         isHiddenAdminPath(nextPath) ||
         Boolean(extractProductSlugFromPath(nextPath)) ||
+        norm === '/about' ||
+        norm === '/contact' ||
+        norm === '/warranty' ||
         norm === '/checkout' ||
         norm === '/payment/mock' ||
         norm === '/order-result' ||
-        norm === '/orders';
+        norm === '/orders' ||
+        norm === '/account' ||
+        norm === '/track-order';
       if (!isNonCatalog) {
         applyUrlFilters(window.location.search);
       }
@@ -422,13 +472,17 @@ export default function App() {
       const norm = normalizeAppPath(resolved.pathname);
       const targetIsAdmin = isHiddenAdminPath(resolved.pathname);
       const targetIsProduct = Boolean(extractProductSlugFromPath(resolved.pathname));
+      const targetIsInfo =
+        norm === '/about' || norm === '/contact' || norm === '/warranty';
       const targetIsUtility =
         norm === '/checkout' ||
         norm === '/payment/mock' ||
         norm === '/order-result' ||
-        norm === '/orders';
+        norm === '/orders' ||
+        norm === '/account' ||
+        norm === '/track-order';
 
-      if (!targetIsAdmin && !targetIsProduct && !targetIsUtility) {
+      if (!targetIsAdmin && !targetIsProduct && !targetIsInfo && !targetIsUtility) {
         applyUrlFilters(resolved.search);
         if (resolved.search && !resolved.searchParams.has('action')) {
           setTimeout(() => {
@@ -563,13 +617,13 @@ export default function App() {
   }, [featuredEnabled, featuredLimit]);
 
   useEffect(() => {
-    if (!productSlug && !isAdminPage && !isUtilityPage) {
+    if (!productSlug && !isAdminPage && !isUtilityPage && !isInfoPage) {
       fetchCatalog();
     }
-  }, [productSlug, isAdminPage, isUtilityPage, fetchCatalog]);
+  }, [productSlug, isAdminPage, isUtilityPage, isInfoPage, fetchCatalog]);
 
   useEffect(() => {
-    if (isUtilityPage && !catalog) {
+    if ((isUtilityPage || isInfoPage) && !catalog) {
       fetch('/api/settings')
         .then((res) => (res.ok ? res.json() : null))
         .then((json: { settings?: SiteSettings } | null) => {
@@ -577,13 +631,13 @@ export default function App() {
         })
         .catch(() => {});
     }
-  }, [isUtilityPage, catalog]);
+  }, [isUtilityPage, isInfoPage, catalog]);
 
   useEffect(() => {
-    if (!productSlug && !isAdminPage && !isUtilityPage) {
+    if (!productSlug && !isAdminPage && !isUtilityPage && !isInfoPage) {
       fetchFeaturedProducts();
     }
-  }, [productSlug, isAdminPage, isUtilityPage, fetchFeaturedProducts]);
+  }, [productSlug, isAdminPage, isUtilityPage, isInfoPage, fetchFeaturedProducts]);
 
   const hasActiveFilters = Boolean(
     debouncedQuery ||
@@ -708,6 +762,8 @@ export default function App() {
         onOpenCart={() => setCartOpen(true)}
         customerLoggedIn={Boolean(customer)}
         onNavigateOrders={() => navigateTo('/orders')}
+        onNavigateAccount={() => navigateTo('/account')}
+        onNavigateTrackOrder={() => navigateTo('/track-order')}
         storeContact={siteSettings.storeContact}
       />
 
@@ -730,7 +786,7 @@ export default function App() {
             onLogout={handleCustomerLogout}
             onOpenCart={() => setCartOpen(true)}
             onNavigateHome={handleNavigateHome}
-            onNavigateOrders={() => navigateTo('/orders')}
+            onNavigateOrders={() => navigateTo('/account')}
             onNavigatePath={navigateTo}
           />
         ) : isMockPaymentPage ? (
@@ -741,7 +797,7 @@ export default function App() {
             onClearCart={handleClearCart}
             onNavigateHome={handleNavigateHome}
             onNavigateCheckout={() => navigateTo('/checkout')}
-            onNavigateOrders={() => navigateTo('/orders')}
+            onNavigateOrders={() => navigateTo('/account')}
           />
         ) : isOrdersPage ? (
           <MyOrdersPage
@@ -751,6 +807,46 @@ export default function App() {
             onAuthenticated={handleCustomerAuthenticated}
             onLogout={handleCustomerLogout}
             onNavigateHome={handleNavigateHome}
+          />
+        ) : isAccountPage ? (
+          <CustomerAccountPage
+            customer={customer}
+            customerSessionToken={customerSessionToken}
+            customerAuthLoading={customerAuthLoading}
+            onAuthenticated={handleCustomerAuthenticated}
+            onCustomerUpdated={setCustomer}
+            onLogout={handleCustomerLogout}
+            onNavigateHome={handleNavigateHome}
+            onNavigateTrackOrder={(code, phone) => {
+              if (code && phone) {
+                const qs = new URLSearchParams({ orderCode: code, phone });
+                navigateTo(`/track-order?${qs.toString()}`);
+              } else {
+                navigateTo('/track-order');
+              }
+            }}
+          />
+        ) : isTrackOrderPage ? (
+          <OrderTrackPage
+            onNavigateHome={handleNavigateHome}
+            onNavigateAccount={() => navigateTo('/account')}
+          />
+        ) : isAboutPage ? (
+          <AboutPage
+            onNavigatePath={navigateTo}
+            onOpenConsultation={() => setConsultOpen(true)}
+          />
+        ) : isContactPage ? (
+          <ContactPage
+            storeContact={siteSettings.storeContact}
+            onNavigatePath={navigateTo}
+            onOpenConsultation={() => setConsultOpen(true)}
+          />
+        ) : isWarrantyPage ? (
+          <WarrantyPage
+            checkoutSettings={siteSettings.checkoutSettings}
+            onNavigatePath={navigateTo}
+            onOpenConsultation={() => setConsultOpen(true)}
           />
         ) : productSlug ? (
           <ProductDetailPage
@@ -1086,6 +1182,9 @@ export default function App() {
         lastSyncedAt={catalog?.lastSyncedAt ?? null}
         onSelectCategory={(cat) => handleHeaderFilterSelect({ category: cat })}
         onOpenConsultation={() => setConsultOpen(true)}
+        onNavigateAccount={() => navigateTo('/account')}
+        onNavigateTrackOrder={() => navigateTo('/track-order')}
+        onNavigatePath={navigateTo}
         storeContact={siteSettings.storeContact}
       />
 

@@ -17,13 +17,37 @@ export interface SeoRequestOptions {
   getTemplateHtml: () => Promise<string>;
 }
 
+const INFO_PATHS = new Set(['/about', '/contact', '/warranty']);
+const PRIVATE_NOINDEX_PATHS = new Set([
+  '/checkout',
+  '/account',
+  '/order-result',
+  '/orders',
+  '/payment/mock',
+  '/track-order',
+]);
+
+export function normalizeSeoPathname(pathname: string): string {
+  if (pathname === '/') return '/';
+  const trimmed = pathname.replace(/\/+$/, '');
+  return trimmed || '/';
+}
+
+export function isPrivateNoIndexPath(pathname: string): boolean {
+  const normalized = normalizeSeoPathname(pathname);
+  return PRIVATE_NOINDEX_PATHS.has(normalized);
+}
+
 export function isSeoManagedPath(pathname: string): boolean {
+  const normalized = normalizeSeoPathname(pathname);
   return (
-    pathname === '/' ||
-    pathname === '/sitemap.xml' ||
-    pathname === '/robots.txt' ||
-    pathname === '/product' ||
-    pathname.startsWith('/product/')
+    normalized === '/' ||
+    normalized === '/sitemap.xml' ||
+    normalized === '/robots.txt' ||
+    normalized === '/product' ||
+    normalized.startsWith('/product/') ||
+    INFO_PATHS.has(normalized) ||
+    PRIVATE_NOINDEX_PATHS.has(normalized)
   );
 }
 
@@ -436,6 +460,12 @@ async function handleRobotsTxt(origin: string, allowIndexing: boolean, isHead: b
         'Disallow: /api/',
         'Disallow: /aدmin',
         'Disallow: /a%D8%AFmin',
+        'Disallow: /checkout',
+        'Disallow: /account',
+        'Disallow: /order-result',
+        'Disallow: /orders',
+        'Disallow: /payment/mock',
+        'Disallow: /track-order',
         '',
         `Sitemap: ${origin}/sitemap.xml`,
         '',
@@ -480,6 +510,18 @@ async function handleSitemapXml(
       '  </url>',
     ].join('\n')
   );
+
+  for (const infoPath of ['/about', '/warranty', '/contact']) {
+    entries.push(
+      [
+        '  <url>',
+        `    <loc>${escapeXml(`${origin}${infoPath}`)}</loc>`,
+        '    <changefreq>monthly</changefreq>',
+        '    <priority>0.6</priority>',
+        '  </url>',
+      ].join('\n')
+    );
+  }
 
   for (const row of categoriesRes.results) {
     const cat = row.category?.trim();
@@ -776,6 +818,192 @@ async function handleHomePageSsr(opts: {
   );
 }
 
+async function handleInfoPageSsr(opts: {
+  pathname: '/about' | '/contact' | '/warranty';
+  origin: string;
+  allowIndexing: boolean;
+  db: D1DatabaseLike;
+  getTemplateHtml: () => Promise<string>;
+  isHead: boolean;
+}): Promise<Response> {
+  const [templateHtml, siteSettings] = await Promise.all([
+    opts.getTemplateHtml(),
+    getPublicSiteSettings(opts.db),
+  ]);
+
+  const canonicalUrl = `${opts.origin}${opts.pathname}`;
+  const robotsContent = opts.allowIndexing
+    ? 'index, follow, max-image-preview:large'
+    : 'noindex, nofollow';
+  const orgJsonLd = buildOrganizationJsonLd(opts.origin, siteSettings.storeContact);
+
+  let title = '';
+  let description = '';
+  let pageSchemaType = 'WebPage';
+  let noscriptHtml = '';
+
+  if (opts.pathname === '/about') {
+    title = `درباره ${SITE_NAME} | فروشگاه تخصصی سخت‌افزار و تجهیزات گیمینگ`;
+    description =
+      'آشنایی با فروشگاه تخصصی سخت‌افزار اگزو تک، استانداردهای اصالت کالا، قیمت‌گذاری شفاف و خدمات مشاوره خرید قطعات کامپیوتر و گیمینگ.';
+    pageSchemaType = 'AboutPage';
+    noscriptHtml = [
+      `<div dir="rtl" class="mx-auto max-w-5xl px-4 sm:px-6 py-8 space-y-4">`,
+      `<nav aria-label="مسیر صفحه"><a href="/">فروشگاه اگزو تک</a> / <span>درباره اگزو تک</span></nav>`,
+      `<main class="space-y-4">`,
+      `<h1>درباره ${escapeHtml(SITE_NAME)}</h1>`,
+      `<p>${escapeHtml(description)}</p>`,
+      `<ul>`,
+      `<li>تضمین اصالت و پلمپ معتبر قطعات سخت‌افزاری و لپ‌تاپ</li>`,
+      `<li>قیمت‌گذاری شفاف و به‌روز با همگام‌سازی مستمر</li>`,
+      `<li>مشاوره تخصصی اسمبل و بررسی سازگاری قطعات</li>`,
+      `<li>بسته‌بندی ایمن و رهگیری مرسوله پستی</li>`,
+      `</ul>`,
+      `<p><a href="/warranty">شرایط گارانتی و ارسال</a> · <a href="/contact">تماس با ما</a></p>`,
+      `</main>`,
+      `</div>`,
+    ].join('');
+  } else if (opts.pathname === '/contact') {
+    const contact = siteSettings.storeContact;
+    title = `تماس با ${SITE_NAME} | مشاوره خرید و پشتیبانی سفارش‌ها`;
+    description =
+      'راه‌های ارتباطی مستقیم با فروشگاه تخصصی اگزو تک شامل تلفن فروش، ساعات پاسخ‌گویی، نشانی و پیام‌رسان‌های واتساپ و تلگرام.';
+    pageSchemaType = 'ContactPage';
+    const whatsappOk = /^https?:\/\//i.test(contact.whatsappUrl.trim());
+    const telegramOk = /^https?:\/\//i.test(contact.telegramUrl.trim());
+    noscriptHtml = [
+      `<div dir="rtl" class="mx-auto max-w-5xl px-4 sm:px-6 py-8 space-y-4">`,
+      `<nav aria-label="مسیر صفحه"><a href="/">فروشگاه اگزو تک</a> / <span>تماس با ما</span></nav>`,
+      `<main class="space-y-4">`,
+      `<h1>تماس با ${escapeHtml(SITE_NAME)}</h1>`,
+      contact.consultationNote ? `<p>${escapeHtml(contact.consultationNote)}</p>` : '',
+      `<ul>`,
+      contact.phone ? `<li>تلفن تماس: <span dir="ltr">${escapeHtml(contact.phone)}</span></li>` : '',
+      contact.workingHours ? `<li>ساعات پاسخ‌گویی: ${escapeHtml(contact.workingHours)}</li>` : '',
+      contact.address ? `<li>نشانی: ${escapeHtml(contact.address)}</li>` : '',
+      whatsappOk
+        ? `<li><a href="${escapeHtml(contact.whatsappUrl.trim())}">ارتباط در واتساپ</a></li>`
+        : '',
+      telegramOk
+        ? `<li><a href="${escapeHtml(contact.telegramUrl.trim())}">ارتباط در تلگرام</a></li>`
+        : '',
+      `</ul>`,
+      `<p><a href="/track-order">پیگیری وضعیت سفارش</a> · <a href="/warranty">شرایط گارانتی و ارسال</a></p>`,
+      `</main>`,
+      `</div>`,
+    ].join('');
+  } else {
+    title = `شرایط گارانتی، تضمین اصالت کالا و نحوه ارسال | ${SITE_NAME}`;
+    description =
+      'بررسی شرایط گارانتی معتبر، مهلت ۷ روزه بررسی سلامت فنی، تضمین اصالت کالا و نحوه بسته‌بندی و ارسال سفارش‌ها در اگزو تک.';
+    pageSchemaType = 'WebPage';
+    const { shippingCostToman, freeShippingThresholdToman } = siteSettings.checkoutSettings;
+    const shippingSummary =
+      shippingCostToman <= 0
+        ? 'ارسال سفارش‌ها در حال حاضر با تعرفه رایگان محاسبه می‌شود.'
+        : freeShippingThresholdToman > 0
+          ? `تعرفه ارسال پایه ${formatToman(shippingCostToman)} و برای سفارش‌های بالای ${formatToman(freeShippingThresholdToman)} رایگان است.`
+          : `هزینه ارسال استاندارد ${formatToman(shippingCostToman)} است.`;
+    noscriptHtml = [
+      `<div dir="rtl" class="mx-auto max-w-5xl px-4 sm:px-6 py-8 space-y-4">`,
+      `<nav aria-label="مسیر صفحه"><a href="/">فروشگاه اگزو تک</a> / <span>شرایط گارانتی و ارسال</span></nav>`,
+      `<main class="space-y-4">`,
+      `<h1>شرایط گارانتی، تضمین اصالت کالا و نحوه ارسال</h1>`,
+      `<section><h2>تضمین اصالت و پلمپ کالا</h2><p>تمامی قطعات سخت‌افزاری و لپ‌تاپ‌ها به‌صورت آکبند با شماره سریال معتبر و گارانتی شرکتی عرضه می‌شوند.</p></section>`,
+      `<section><h2>شرایط گارانتی و مهلت تست ۷ روزه</h2><p>تمامی کالاها دارای پوشش گارانتی شرکتی درج‌شده در صفحه محصول و ۷ روز مهلت بررسی ایرادات کارخانه‌ای هستند.</p></section>`,
+      `<section><h2>بسته‌بندی و نحوه ارسال</h2><p>${escapeHtml(shippingSummary)}</p></section>`,
+      `<p><a href="/track-order">پیگیری سفارش</a> · <a href="/contact">تماس با ما</a></p>`,
+      `</main>`,
+      `</div>`,
+    ].join('');
+  }
+
+  const pageSchema = {
+    '@context': 'https://schema.org',
+    '@type': pageSchemaType,
+    name: title,
+    description,
+    url: canonicalUrl,
+    inLanguage: 'fa-IR',
+  };
+
+  const headTags = buildHeadTagsHtml({
+    title,
+    description,
+    robotsContent,
+    canonicalUrl,
+    ogType: 'website',
+    ogUrl: canonicalUrl,
+    jsonLdBlocks: [pageSchema, orgJsonLd],
+  });
+
+  const html = injectSeoIntoHtml(templateHtml, headTags, noscriptHtml);
+  return buildHtmlResponse(html, 200, opts.allowIndexing, opts.isHead);
+}
+
+async function handlePrivateUtilityPageSsr(opts: {
+  pathname: string;
+  getTemplateHtml: () => Promise<string>;
+  isHead: boolean;
+}): Promise<Response> {
+  const templateHtml = await opts.getTemplateHtml();
+
+  let title = `فروشگاه ${SITE_NAME}`;
+  let description = 'بخش اختصاصی حساب کاربری و پردازش سفارش در فروشگاه اگزو تک.';
+  let heading = 'فروشگاه اگزو تک';
+
+  switch (opts.pathname) {
+    case '/checkout':
+      title = `تکمیل سفارش و پرداخت | ${SITE_NAME}`;
+      description = 'تکمیل اطلاعات ارسال، تایید پیش‌فاکتور و پرداخت امن سفارش در فروشگاه اگزو تک.';
+      heading = 'تکمیل سفارش و پرداخت';
+      break;
+    case '/account':
+      title = `حساب کاربری و سفارش‌ها | ${SITE_NAME}`;
+      description = 'مدیریت اطلاعات پروفایل خریدار و مشاهده سابقه سفارش‌ها در اگزو تک.';
+      heading = 'حساب کاربری و سفارش‌ها';
+      break;
+    case '/order-result':
+      title = `نتیجه پرداخت سفارش | ${SITE_NAME}`;
+      description = 'نمایش نتیجه تراکنش و کد پیگیری سفارش ثبت‌شده در اگزو تک.';
+      heading = 'نتیجه پرداخت سفارش';
+      break;
+    case '/payment/mock':
+      title = `درگاه پرداخت آزمایشی | ${SITE_NAME}`;
+      description = 'شبیه‌ساز درگاه پرداخت آزمایشی برای بررسی فرآیند ثبت سفارش.';
+      heading = 'درگاه پرداخت آزمایشی';
+      break;
+    case '/track-order':
+      title = `پیگیری وضعیت سفارش | ${SITE_NAME}`;
+      description = 'استعلام وضعیت آماده‌سازی، ارسال و کد رهگیری مرسوله پستی با کد سفارش و شماره موبایل.';
+      heading = 'پیگیری وضعیت سفارش';
+      break;
+    case '/orders':
+      title = `سفارش‌های من | ${SITE_NAME}`;
+      description = 'مشاهده وضعیت سفارش‌های ثبت‌شده در فروشگاه اگزو تک.';
+      heading = 'سفارش‌های من';
+      break;
+  }
+
+  const headTags = buildHeadTagsHtml({
+    title,
+    description,
+    robotsContent: 'noindex, nofollow',
+    ogType: 'website',
+  });
+
+  const noscriptHtml = [
+    `<div dir="rtl" class="mx-auto max-w-2xl px-4 sm:px-6 py-12 space-y-3">`,
+    `<h1>${escapeHtml(heading)}</h1>`,
+    `<p>${escapeHtml(description)}</p>`,
+    `<p><a href="/">بازگشت به فروشگاه اگزو تک</a></p>`,
+    `</div>`,
+  ].join('');
+
+  const html = injectSeoIntoHtml(templateHtml, headTags, noscriptHtml);
+  return buildHtmlResponse(html, 200, false, opts.isHead, 'noindex, nofollow');
+}
+
 export async function handleSeoRequest(options: SeoRequestOptions): Promise<Response | null> {
   const { request, db, env, getTemplateHtml } = options;
   const method = request.method.toUpperCase();
@@ -789,19 +1017,20 @@ export async function handleSeoRequest(options: SeoRequestOptions): Promise<Resp
     return null;
   }
 
+  const normalizedPath = normalizeSeoPathname(pathname);
   const isHead = method === 'HEAD';
   const origin = resolvePublicOrigin(request, env.PUBLIC_SITE_URL);
   const allowIndexing = shouldAllowIndexing(origin, env.ALLOW_SEARCH_INDEXING);
 
-  if (pathname === '/robots.txt') {
+  if (normalizedPath === '/robots.txt') {
     return handleRobotsTxt(origin, allowIndexing, isHead);
   }
 
-  if (pathname === '/sitemap.xml') {
+  if (normalizedPath === '/sitemap.xml') {
     return handleSitemapXml(origin, db, isHead);
   }
 
-  if (pathname === '/product' || pathname.startsWith('/product/')) {
+  if (normalizedPath === '/product' || normalizedPath.startsWith('/product/')) {
     return handleProductPageSsr({
       pathname,
       origin,
@@ -813,7 +1042,26 @@ export async function handleSeoRequest(options: SeoRequestOptions): Promise<Resp
     });
   }
 
-  if (pathname === '/') {
+  if (INFO_PATHS.has(normalizedPath)) {
+    return handleInfoPageSsr({
+      pathname: normalizedPath as '/about' | '/contact' | '/warranty',
+      origin,
+      allowIndexing,
+      db,
+      getTemplateHtml,
+      isHead,
+    });
+  }
+
+  if (PRIVATE_NOINDEX_PATHS.has(normalizedPath)) {
+    return handlePrivateUtilityPageSsr({
+      pathname: normalizedPath,
+      getTemplateHtml,
+      isHead,
+    });
+  }
+
+  if (normalizedPath === '/') {
     return handleHomePageSsr({
       url,
       origin,

@@ -11,7 +11,12 @@ import { handleApiRequest } from './server/api';
 import { LocalD1Database } from './server/d1-local';
 import type { ServerEnvConfig } from './server/db-types';
 import { seedDevBannersIfEmpty, seedDevDatabaseIfEmpty } from './server/dev-seed';
-import { handleSeoRequest, isAdminRoutePath, isSeoManagedPath } from './server/seo';
+import {
+  handleSeoRequest,
+  isAdminRoutePath,
+  isPrivateNoIndexPath,
+  isSeoManagedPath,
+} from './server/seo';
 
 const PORT = 3000;
 const appEnv = process.env.APP_ENV || (process.env.NODE_ENV === 'production' ? 'production' : 'development');
@@ -131,7 +136,7 @@ async function startServer() {
     };
 
   app.use((req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
-    if (isAdminRoutePath(req.path)) {
+    if (isAdminRoutePath(req.path) || isPrivateNoIndexPath(req.path)) {
       res.setHeader('X-Robots-Tag', 'noindex, nofollow');
     }
     next();

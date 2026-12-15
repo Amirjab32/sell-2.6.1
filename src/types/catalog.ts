@@ -108,7 +108,13 @@ export interface CustomerProfile {
   postal_code: string;
 }
 
-export type OrderStatus = 'pending_payment' | 'paid' | 'failed' | 'cancelled';
+export type OrderStatus =
+  | 'pending_payment'
+  | 'paid'
+  | 'packing'
+  | 'shipped'
+  | 'failed'
+  | 'cancelled';
 
 export interface OrderItemSnapshot {
   productId: string;
@@ -139,8 +145,52 @@ export interface OrderRecord {
   status: OrderStatus;
   gateway_provider: 'zarinpal' | 'mock';
   ref_id: string;
+  shipping_tracking_code: string;
   paid_at: string | null;
   created_at: string;
+  updated_at?: string;
+}
+
+export type AdminOrderFilter =
+  | 'all'
+  | 'paid'
+  | 'packing'
+  | 'shipped'
+  | 'pending_payment'
+  | 'failed'
+  | 'cancelled';
+
+export interface AdminOrdersCounts {
+  all: number;
+  paid: number;
+  packing: number;
+  shipped: number;
+  pending_payment: number;
+  failed: number;
+  cancelled: number;
+}
+
+export interface AdminOrdersResponse {
+  items: OrderRecord[];
+  counts: AdminOrdersCounts;
+}
+
+export interface PublicTrackedOrder {
+  order_code: string;
+  status: OrderStatus;
+  recipient_name: string;
+  province: string;
+  city: string;
+  items: OrderItemSnapshot[];
+  subtotal_toman: number;
+  shipping_toman: number;
+  total_toman: number;
+  gateway_provider: 'zarinpal' | 'mock';
+  ref_id: string;
+  shipping_tracking_code: string;
+  paid_at: string | null;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface SyncLogEntry {

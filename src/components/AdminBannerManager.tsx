@@ -3,6 +3,7 @@ import {
   ArrowRight,
   ArrowUp,
   Check,
+  ClipboardList,
   Download,
   Edit3,
   Eye,
@@ -23,6 +24,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { MEGA_MENU_CATEGORIES, STORE_CONTACT } from '../lib/categories';
 import { DEFAULT_HERO_BANNERS } from '../lib/default-banners';
 import { toPersianDigits } from '../lib/format';
+import { AdminOrdersManager } from './AdminOrdersManager';
 import { AdminProductManager } from './AdminProductManager';
 import { AdminSiteSettings } from './AdminSiteSettings';
 import type {
@@ -179,7 +181,7 @@ export function AdminBannerManager({
   const [authChecking, setAuthChecking] = useState(true);
   const [authSubmitting, setAuthSubmitting] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<'products' | 'banners' | 'settings'>('products');
+  const [activeTab, setActiveTab] = useState<'products' | 'banners' | 'orders' | 'settings'>('products');
 
   // Change password state inside dashboard
   const [changePassOpen, setChangePassOpen] = useState(false);
@@ -822,7 +824,7 @@ export function AdminBannerManager({
             پنل مدیریت {STORE_CONTACT.brandName}
           </h1>
           <p className="text-xs text-[var(--exo-text-muted)]">
-            مدیریت محصولات، گالری تصاویر و بهینه‌سازی سئو، و تنظیم بنرهای اسلایدر صفحه اصلی.
+            مدیریت محصولات و سئو، بنرهای صفحه اصلی، سفارش‌های مشتریان و تنظیمات ارسال و تماس.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -942,7 +944,7 @@ export function AdminBannerManager({
         </section>
       )}
 
-      {/* Three-Tab Navigation Bar */}
+      {/* Four-Tab Navigation Bar */}
       <nav
         aria-label="بخش‌های پنل مدیریت"
         className="flex flex-wrap items-center gap-1.5 p-1.5 rounded-2xl bg-[var(--exo-surface)] border border-[var(--exo-border)] shadow-[var(--exo-card-shadow)] w-fit"
@@ -973,6 +975,18 @@ export function AdminBannerManager({
         </button>
         <button
           type="button"
+          onClick={() => setActiveTab('orders')}
+          className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs sm:text-sm font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            activeTab === 'orders'
+              ? 'bg-[var(--exo-accent)] text-white shadow-sm'
+              : 'text-[var(--exo-text-body)] hover:text-[var(--exo-text-primary)] hover:bg-[var(--exo-surface-2)]'
+          }`}
+        >
+          <ClipboardList className="w-4 h-4" aria-hidden="true" />
+          <span>سفارش‌ها</span>
+        </button>
+        <button
+          type="button"
           onClick={() => setActiveTab('settings')}
           className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs sm:text-sm font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
             activeTab === 'settings'
@@ -990,6 +1004,11 @@ export function AdminBannerManager({
           sessionToken={sessionToken}
           onUnauthorized={handleSessionExpired}
           onCatalogUpdated={() => loadAdminData(sessionToken)}
+        />
+      ) : activeTab === 'orders' ? (
+        <AdminOrdersManager
+          sessionToken={sessionToken}
+          onUnauthorized={handleSessionExpired}
         />
       ) : activeTab === 'settings' ? (
         <AdminSiteSettings

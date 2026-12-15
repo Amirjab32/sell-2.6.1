@@ -1,9 +1,12 @@
 import { calculateShippingToman, toAsciiDigits } from '../src/lib/format';
 import type {
+  AdminOrderFilter,
+  AdminOrdersCounts,
   CustomerProfile,
   OrderItemSnapshot,
   OrderRecord,
   OrderStatus,
+  PublicTrackedOrder,
 } from '../src/types/catalog';
 import { constantTimeEqual } from './auth';
 import { normalizeIranMobile, normalizePostalCode } from './customer-auth';
@@ -49,6 +52,7 @@ interface OrderDbRow {
   gateway_provider: string;
   authority: string;
   ref_id: string;
+  shipping_tracking_code?: string | null;
   paid_at: string | null;
   created_at: string;
   updated_at: string;
@@ -91,6 +95,8 @@ function mapOrderRow(row: OrderDbRow): OrderRecord {
 
   const validStatus: OrderStatus =
     row.status === 'paid' ||
+    row.status === 'packing' ||
+    row.status === 'shipped' ||
     row.status === 'failed' ||
     row.status === 'cancelled' ||
     row.status === 'pending_payment'
@@ -117,8 +123,10 @@ function mapOrderRow(row: OrderDbRow): OrderRecord {
     status: validStatus,
     gateway_provider: provider,
     ref_id: row.ref_id || '',
+    shipping_tracking_code: row.shipping_tracking_code || '',
     paid_at: row.paid_at || null,
     created_at: row.created_at,
+    updated_at: row.updated_at,
   };
 }
 
@@ -466,7 +474,7 @@ export async function handleZarinpalCallback(
   }
 
   // Prevent duplicate verification on already-paid orders
-  if (order.status === 'paid') {
+  if (order.status === 'paid' || order.status === 'packing' || order.status === 'shipped') {
     return {
       redirectPath: buildOrderResultPath({
         status: 'success',
@@ -634,7 +642,7 @@ export async function handleMockPaymentComplete(
   }
 
   // Prevent duplicate verification on already-paid orders
-  if (order.status === 'paid') {
+  if (order.status === 'paid' || order.status === 'packing' || order.status === 'shipped') {
     return {
       redirectPath: buildOrderResultPath({
         status: 'success',
@@ -780,4 +788,213 @@ export async function getCustomerOrderByCode(
     .first<OrderDbRow>();
 
   return row ? mapOrderRow(row) : null;
+}
+
+const ADMIN_UPDATABLE_STATUSES = new Set<OrderStatus>(['paid', 'packing', 'shipped', 'cancelled']);
+
+export async function listAdminOrders(
+  db: D1DatabaseLike,
+  options: { status?: AdminOrderFilter; q?: string } = {}
+): Promise<{ items: OrderRecord[]; counts: AdminOrdersCounts }> {
+  await ensureCustomerAndOrderSchema(db);
+
+  const countsRow = await db
+    .prepare(
+      `SELECT
+        COUNT(*) AS all_count,
+        SUM(CASE WHEN status = 'paid' THEN 1 ELSE 0 END) AS paid_count,
+        SUM(CASE WHEN status = 'packing' THEN 1 ELSE 0 END) AS packing_count,
+        SUM(CASE WHEN status = 'shipped' THEN 1 ELSE 0 END) AS shipped_count,
+        SUM(CASE WHEN status = 'pending_payment' THEN 1 ELSE 0 END) AS pending_payment_count,
+        SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed_count,
+        SUM(CASE WHEN status = 'cancelled' THEN 1 ELSE 0 END) AS cancelled_count
+       FROM orders`
+    )
+    .first<{
+      all_count: number | null;
+      paid_count: number | null;
+      packing_count: number | null;
+      shipped_count: number | null;
+      pending_payment_count: number | null;
+      failed_count: number | null;
+      cancelled_count: number | null;
+    }>();
+
+  const counts: AdminOrdersCounts = {
+    all: Number(countsRow?.all_count ?? 0),
+    paid: Number(countsRow?.paid_count ?? 0),
+    packing: Number(countsRow?.packing_count ?? 0),
+    shipped: Number(countsRow?.shipped_count ?? 0),
+    pending_payment: Number(countsRow?.pending_payment_count ?? 0),
+    failed: Number(countsRow?.failed_count ?? 0),
+    cancelled: Number(countsRow?.cancelled_count ?? 0),
+  };
+
+  const conditions: string[] = [];
+  const binds: Array<string | number> = [];
+
+  if (options.status && options.status !== 'all') {
+    conditions.push('status = ?');
+    binds.push(options.status);
+  }
+
+  const rawSearch = (options.q ?? '').trim();
+  if (rawSearch) {
+    const asciiLike = `%${toAsciiDigits(rawSearch).toLowerCase()}%`;
+    const rawLike = `%${rawSearch.toLowerCase()}%`;
+    conditions.push(
+      `(LOWER(order_code) LIKE ? OR LOWER(recipient_name) LIKE ? OR recipient_phone LIKE ? OR LOWER(ref_id) LIKE ? OR LOWER(customer_email) LIKE ? OR LOWER(shipping_tracking_code) LIKE ?)`
+    );
+    binds.push(asciiLike, rawLike, asciiLike, asciiLike, rawLike, asciiLike);
+  }
+
+  const whereSql = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+  const sql = `SELECT * FROM orders ${whereSql} ORDER BY created_at DESC LIMIT 200`;
+
+  const res = await db
+    .prepare(sql)
+    .bind(...binds)
+    .all<OrderDbRow>();
+
+  return {
+    items: res.results.map(mapOrderRow),
+    counts,
+  };
+}
+
+export async function updateAdminOrder(
+  db: D1DatabaseLike,
+  orderId: string,
+  rawInput: unknown
+): Promise<{ ok: true; item: OrderRecord } | { ok: false; status: number; error: string }> {
+  await ensureCustomerAndOrderSchema(db);
+
+  const cleanId = orderId.trim();
+  if (!cleanId) {
+    return { ok: false, status: 400, error: 'شناسه سفارش نامعتبر است.' };
+  }
+
+  if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) {
+    return { ok: false, status: 400, error: 'ساختار اطلاعات بروزرسانی سفارش نامعتبر است.' };
+  }
+
+  const body = rawInput as Record<string, unknown>;
+  const hasStatus = body.status !== undefined;
+  const hasTracking = body.shipping_tracking_code !== undefined;
+
+  if (!hasStatus && !hasTracking) {
+    return { ok: false, status: 400, error: 'وضعیت جدید یا کد رهگیری مرسوله باید ارسال شود.' };
+  }
+
+  const existing = await db
+    .prepare('SELECT * FROM orders WHERE id = ? LIMIT 1')
+    .bind(cleanId)
+    .first<OrderDbRow>();
+
+  if (!existing) {
+    return { ok: false, status: 404, error: 'سفارش مورد نظر یافت نشد.' };
+  }
+
+  let nextStatus = existing.status as OrderStatus;
+  if (hasStatus) {
+    if (typeof body.status !== 'string' || !ADMIN_UPDATABLE_STATUSES.has(body.status as OrderStatus)) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'وضعیت مجاز برای سفارش شامل paid، packing، shipped یا cancelled است.',
+      };
+    }
+    nextStatus = body.status as OrderStatus;
+  }
+
+  let nextTrackingCode = existing.shipping_tracking_code || '';
+  if (hasTracking) {
+    if (typeof body.shipping_tracking_code !== 'string') {
+      return { ok: false, status: 400, error: 'فرمت کد رهگیری مرسوله نامعتبر است.' };
+    }
+    nextTrackingCode = toAsciiDigits(body.shipping_tracking_code).trim().slice(0, 80);
+  }
+
+  const nowIso = new Date().toISOString();
+  const nextPaidAt = nextStatus === 'paid' && !existing.paid_at ? nowIso : existing.paid_at;
+
+  await db
+    .prepare(
+      `UPDATE orders
+       SET status = ?, shipping_tracking_code = ?, paid_at = ?, updated_at = ?
+       WHERE id = ?`
+    )
+    .bind(nextStatus, nextTrackingCode, nextPaidAt, nowIso, existing.id)
+    .run();
+
+  const updated = await db
+    .prepare('SELECT * FROM orders WHERE id = ? LIMIT 1')
+    .bind(existing.id)
+    .first<OrderDbRow>();
+
+  if (!updated) {
+    return { ok: false, status: 500, error: 'خطا در بازیابی سفارش بروزرسانی‌شده.' };
+  }
+
+  return { ok: true, item: mapOrderRow(updated) };
+}
+
+export async function trackPublicOrder(
+  db: D1DatabaseLike,
+  rawOrderCode: unknown,
+  rawPhone: unknown
+): Promise<
+  | { ok: true; order: PublicTrackedOrder }
+  | { ok: false; status: number; error: string }
+> {
+  await ensureCustomerAndOrderSchema(db);
+
+  const cleanCode =
+    typeof rawOrderCode === 'string'
+      ? toAsciiDigits(rawOrderCode).trim().toUpperCase()
+      : '';
+  const cleanPhone = normalizeIranMobile(rawPhone);
+
+  if (!cleanCode || !cleanPhone) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'لطفاً کد سفارش و شماره موبایل معتبر را وارد کنید.',
+    };
+  }
+
+  const row = await db
+    .prepare('SELECT * FROM orders WHERE UPPER(order_code) = ? AND recipient_phone = ? LIMIT 1')
+    .bind(cleanCode, cleanPhone)
+    .first<OrderDbRow>();
+
+  if (!row) {
+    return {
+      ok: false,
+      status: 404,
+      error: 'سفارشی با این کد سفارش و شماره موبایل یافت نشد.',
+    };
+  }
+
+  const mapped = mapOrderRow(row);
+  return {
+    ok: true,
+    order: {
+      order_code: mapped.order_code,
+      status: mapped.status,
+      recipient_name: mapped.recipient_name,
+      province: mapped.province,
+      city: mapped.city,
+      items: mapped.items,
+      subtotal_toman: mapped.subtotal_toman,
+      shipping_toman: mapped.shipping_toman,
+      total_toman: mapped.total_toman,
+      gateway_provider: mapped.gateway_provider,
+      ref_id: mapped.ref_id,
+      shipping_tracking_code: mapped.shipping_tracking_code,
+      paid_at: mapped.paid_at,
+      created_at: mapped.created_at,
+      updated_at: mapped.updated_at || mapped.created_at,
+    },
+  };
 }

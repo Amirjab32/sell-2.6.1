@@ -92,6 +92,10 @@ export function getOrderStatusMeta(status: OrderStatus): {
   switch (status) {
     case 'paid':
       return { label: 'پرداخت موفق', tone: 'emerald' };
+    case 'packing':
+      return { label: 'در حال بسته‌بندی', tone: 'amber' };
+    case 'shipped':
+      return { label: 'ارسال شده', tone: 'emerald' };
     case 'pending_payment':
       return { label: 'در انتظار پرداخت', tone: 'amber' };
     case 'failed':

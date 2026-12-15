@@ -196,12 +196,19 @@ export async function ensureCustomerAndOrderSchema(db: D1DatabaseLike): Promise<
         gateway_provider TEXT NOT NULL DEFAULT 'mock',
         authority TEXT DEFAULT '',
         ref_id TEXT DEFAULT '',
+        shipping_tracking_code TEXT DEFAULT '',
         paid_at TEXT DEFAULT NULL,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       )`
     )
     .run();
+
+  const ordersTableInfo = await db.prepare('PRAGMA table_info(orders)').all<{ name: string }>();
+  const existingOrderCols = new Set(ordersTableInfo.results.map((c) => c.name));
+  if (!existingOrderCols.has('shipping_tracking_code')) {
+    await db.prepare("ALTER TABLE orders ADD COLUMN shipping_tracking_code TEXT DEFAULT ''").run();
+  }
 
   await db
     .prepare('CREATE INDEX IF NOT EXISTS idx_orders_customer_created ON orders(customer_id, created_at DESC)')

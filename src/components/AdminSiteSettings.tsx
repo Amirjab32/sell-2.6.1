@@ -9,7 +9,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { DEFAULT_SITE_SETTINGS, isSafeHttpUrl } from '../lib/categories';
-import { toAsciiDigits, toPersianDigits } from '../lib/format';
+import { formatTomanNumber, toAsciiDigits, toPersianDigits } from '../lib/format';
 import type { SiteSettings } from '../types/catalog';
 
 interface AdminSiteSettingsProps {
@@ -195,7 +195,7 @@ export function AdminSiteSettings({
 
       hydrateForm(json.settings);
       onSettingsUpdated?.(json.settings);
-      setSaveSuccess('تنظیمات ویترین و اطلاعات تماس با موفقیت ذخیره شد و در سایت اعمال گردید.');
+      setSaveSuccess('تنظیمات ویترین، اطلاعات تماس و هزینه ارسال با موفقیت ذخیره شد.');
     } catch {
       setSaveError('خطا در برقراری ارتباط با سرور هنگام ذخیره‌سازی.');
     } finally {
@@ -468,7 +468,7 @@ export function AdminSiteSettings({
               htmlFor="settings-shipping-cost"
               className="block text-xs font-semibold text-[var(--exo-text-body)] mb-1"
             >
-              هزینه ارسال ثابت (تومان)
+              هزینه ارسال (تومان)
             </label>
             <input
               id="settings-shipping-cost"
@@ -480,6 +480,14 @@ export function AdminSiteSettings({
               placeholder="0"
               className="w-full rounded-xl border border-[var(--exo-border)] bg-[var(--exo-surface-2)] px-3.5 py-2 text-xs sm:text-sm text-[var(--exo-text-primary)] tabular-nums focus:bg-[var(--exo-surface)] focus:border-[var(--exo-accent)] focus:outline-none"
             />
+            <div className="mt-1 text-[11px] text-[var(--exo-text-muted)] tabular-nums">
+              {(() => {
+                const n = Number(toAsciiDigits(shippingCostInput).trim() || '0');
+                return Number.isFinite(n) && n > 0
+                  ? `معادل: ${formatTomanNumber(n)} تومان`
+                  : 'رایگان (۰ تومان)';
+              })()}
+            </div>
           </div>
 
           <div>
@@ -487,7 +495,7 @@ export function AdminSiteSettings({
               htmlFor="settings-free-shipping-threshold"
               className="block text-xs font-semibold text-[var(--exo-text-body)] mb-1"
             >
-              حداقل مبلغ ارسال رایگان (تومان)
+              حداقل خرید برای ارسال رایگان (تومان)
             </label>
             <input
               id="settings-free-shipping-threshold"
@@ -499,6 +507,14 @@ export function AdminSiteSettings({
               placeholder="0"
               className="w-full rounded-xl border border-[var(--exo-border)] bg-[var(--exo-surface-2)] px-3.5 py-2 text-xs sm:text-sm text-[var(--exo-text-primary)] tabular-nums focus:bg-[var(--exo-surface)] focus:border-[var(--exo-accent)] focus:outline-none"
             />
+            <div className="mt-1 text-[11px] text-[var(--exo-text-muted)] tabular-nums">
+              {(() => {
+                const n = Number(toAsciiDigits(freeShippingThresholdInput).trim() || '0');
+                return Number.isFinite(n) && n > 0
+                  ? `ارسال رایگان برای سفارش‌های ${formatTomanNumber(n)} تومان به بالا`
+                  : 'بدون آستانه ارسال رایگان';
+              })()}
+            </div>
           </div>
         </div>
       </section>
@@ -528,7 +544,7 @@ export function AdminSiteSettings({
           ) : (
             <Save className="w-4 h-4" aria-hidden="true" />
           )}
-          <span>{saving ? 'در حال ذخیره...' : 'ذخیره تنظیمات ویترین و تماس'}</span>
+          <span>{saving ? 'در حال ذخیره...' : 'ذخیره تنظیمات سایت'}</span>
         </button>
       </div>
     </form>

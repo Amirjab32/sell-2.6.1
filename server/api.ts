@@ -48,7 +48,10 @@ import {
   getMockPaymentInfo,
   handleMockPaymentComplete,
   handleZarinpalCallback,
+  listAdminOrders,
   listCustomerOrders,
+  trackPublicOrder,
+  updateAdminOrder,
 } from './orders';
 import { resolvePublicOrigin } from './seo';
 import { getPublicSiteSettings, validateAndUpdateSiteSettings } from './settings';
@@ -58,7 +61,7 @@ import {
   recordSyncErrorLog,
   runCatalogSync,
 } from './sync';
-import type { AdminProductFilter } from '../src/types/catalog';
+import type { AdminOrderFilter, AdminProductFilter } from '../src/types/catalog';
 
 export const API_CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
@@ -677,6 +680,47 @@ export async function handleApiRequest(
       }
     }
 
+    // 9.5. Admin Orders Management Routes (Protected)
+    if (pathname === '/api/admin/orders' && request.method === 'GET') {
+      const authResult = await verifyAdminAccess(request.headers, db, env.ADMIN_SYNC_TOKEN);
+      if (authResult.authorized === false) {
+        return privateJsonResponse({ error: authResult.error }, authResult.status);
+      }
+      const q = (url.searchParams.get('q') ?? '').trim();
+      const rawStatus = (url.searchParams.get('status') ?? 'all').trim();
+      const statusFilter: AdminOrderFilter =
+        rawStatus === 'paid' ||
+        rawStatus === 'packing' ||
+        rawStatus === 'shipped' ||
+        rawStatus === 'pending_payment' ||
+        rawStatus === 'failed' ||
+        rawStatus === 'cancelled'
+          ? rawStatus
+          : 'all';
+      const result = await listAdminOrders(db, { status: statusFilter, q });
+      return privateJsonResponse(result, 200);
+    }
+
+    const adminOrderMatch = pathname.match(/^\/api\/admin\/orders\/([^/]+)$/);
+    if (adminOrderMatch && request.method === 'PATCH') {
+      const authResult = await verifyAdminAccess(request.headers, db, env.ADMIN_SYNC_TOKEN);
+      if (authResult.authorized === false) {
+        return privateJsonResponse({ error: authResult.error }, authResult.status);
+      }
+      const orderId = decodeURIComponent(adminOrderMatch[1]);
+      let body: unknown;
+      try {
+        body = await request.json();
+      } catch {
+        return privateJsonResponse({ error: 'Invalid JSON request body' }, 400);
+      }
+      const result = await updateAdminOrder(db, orderId, body);
+      if (result.ok === false) {
+        return privateJsonResponse({ error: result.error }, result.status);
+      }
+      return privateJsonResponse({ item: result.item }, 200);
+    }
+
     // 10. Customer Email OTP Auth, Profile, Orders & Payment Gateway Routes
     if (pathname === '/api/customer/auth/request-otp' && request.method === 'POST') {
       let body: { email?: unknown };
@@ -781,6 +825,16 @@ export async function handleApiRequest(
       }
       const orders = await listCustomerOrders(db, auth.customer.id);
       return privateJsonResponse({ orders }, 200);
+    }
+
+    if (pathname === '/api/orders/track' && request.method === 'GET') {
+      const orderCode = url.searchParams.get('orderCode') ?? '';
+      const phone = url.searchParams.get('phone') ?? '';
+      const result = await trackPublicOrder(db, orderCode, phone);
+      if (result.ok === false) {
+        return privateJsonResponse({ error: result.error }, result.status);
+      }
+      return privateJsonResponse({ order: result.order }, 200);
     }
 
     const orderDetailMatch = pathname.match(/^\/api\/orders\/([^/]+)$/);

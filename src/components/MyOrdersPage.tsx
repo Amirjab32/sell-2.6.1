@@ -275,6 +275,14 @@ export function MyOrdersPage({
                         </span>
                       </>
                     )}
+                    {order.shipping_tracking_code && (
+                      <>
+                        <span aria-hidden="true" className="text-[var(--exo-text-muted)]">·</span>
+                        <span className="text-xs font-semibold text-[var(--exo-accent-text)] tabular-nums">
+                          کد مرسوله پستی: <span dir="ltr">{order.shipping_tracking_code}</span>
+                        </span>
+                      </>
+                    )}
                   </div>
                   <span className="text-xs text-[var(--exo-text-muted)] tabular-nums">
                     {formatSyncTimestamp(order.created_at)}

@@ -7,7 +7,12 @@ import { constantTimeEqual, verifySyncAuth } from './auth';
 import { LocalD1Database } from './d1-local';
 import { extractDkpId, fetchAndEnrichFromDigikala, fetchDigikalaProductFromEdge } from './digikala';
 import { createCheckoutOrder, handleZarinpalCallback } from './orders';
-import { handleSeoRequest, isAdminRoutePath } from './seo';
+import {
+  handleSeoRequest,
+  isAdminRoutePath,
+  isPrivateNoIndexPath,
+  isSeoManagedPath,
+} from './seo';
 import workerHandler from '../worker/index';
 
 const MIGRATION_PATH = path.resolve(process.cwd(), 'migrations/0001_init.sql');
@@ -2130,6 +2135,602 @@ test('Zarinpal REST v4 sandbox/production request, callback verify with server t
   assert.equal(cb2.redirectPath, cb1.redirectPath);
   assert.equal(requestedPayloads.length, 2);
 });
+
+test('Migration 0008, admin order management (/api/admin/orders), and public tracking (/api/orders/track)', async () => {
+  const db = new LocalD1Database(':memory:');
+  db.applyMigration(MIGRATION_PATH);
+  db.applyMigration(path.resolve(process.cwd(), 'migrations/0007_customers_and_orders.sql'));
+  db.applyMigration(path.resolve(process.cwd(), 'migrations/0008_order_shipping_tracking.sql'));
+  // Re-applying 0008 must remain idempotent
+  db.applyMigration(path.resolve(process.cwd(), 'migrations/0008_order_shipping_tracking.sql'));
+
+  const env = { ADMIN_SYNC_TOKEN: 'orders-admin-secret' };
+  const now = new Date().toISOString();
+
+  await db
+    .prepare(
+      `INSERT INTO products (
+        id, slug, name, brand, category, price_toman, stock_status, is_visible, updated_at, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .bind('ord-prod-1', 'ssd-nvme', 'حافظه SSD 1TB', 'Samsung', 'حافظه و ارتقا', 6_500_000, 'in_stock', 1, now, now)
+    .run();
+
+  // Authenticate a customer and create 2 orders (1 paid, 1 pending)
+  const otpRes = await handleApiRequest(
+    new Request('http://localhost/api/customer/auth/request-otp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'trackbuyer@example.com' }),
+    }),
+    db,
+    env
+  );
+  const { devCode } = (await otpRes.json()) as { devCode: string };
+  const verifyRes = await handleApiRequest(
+    new Request('http://localhost/api/customer/auth/verify-otp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'trackbuyer@example.com', code: devCode }),
+    }),
+    db,
+    env
+  );
+  const { sessionToken } = (await verifyRes.json()) as { sessionToken: string };
+
+  const co1 = await handleApiRequest(
+    new Request('http://localhost/api/orders/checkout', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Customer-Session': sessionToken,
+      },
+      body: JSON.stringify({
+        items: [{ productId: 'ord-prod-1', quantity: 1 }],
+        recipientName: 'محمد کریمی',
+        recipientPhone: '09129998877',
+        province: 'اصفهان',
+        city: 'اصفهان',
+        postalCode: '8165432109',
+        address: 'خیابان چهارباغ، پلاک ۴۲',
+      }),
+    }),
+    db,
+    env
+  );
+  assert.equal(co1.status, 201);
+  const co1Json = (await co1.json()) as {
+    order: { id: string; order_code: string };
+    authority: string;
+  };
+
+  // Complete mock payment for first order so ref_id is assigned and status becomes paid
+  const payRes = await handleApiRequest(
+    new Request('http://localhost/api/payment/mock-complete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        orderCode: co1Json.order.order_code,
+        authority: co1Json.authority,
+        action: 'success',
+      }).toString(),
+    }),
+    db,
+    env
+  );
+  assert.equal(payRes.status, 302);
+  const paidRefId = new URL(payRes.headers.get('Location') ?? '').searchParams.get('refId') ?? '';
+  assert.ok(paidRefId.length >= 6);
+
+  const co2 = await handleApiRequest(
+    new Request('http://localhost/api/orders/checkout', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Customer-Session': sessionToken,
+      },
+      body: JSON.stringify({
+        items: [{ productId: 'ord-prod-1', quantity: 2 }],
+        recipientName: 'زهرا حسینی',
+        recipientPhone: '09351112233',
+        province: 'فارس',
+        city: 'شیراز',
+        postalCode: '7199911122',
+        address: 'بلوار چمران، کوچه ۵',
+      }),
+    }),
+    db,
+    env
+  );
+  assert.equal(co2.status, 201);
+
+  // 1. Unauthenticated requests to admin order endpoints must fail with 401
+  const unauthAdminList = await handleApiRequest(
+    new Request('http://localhost/api/admin/orders'),
+    db,
+    env
+  );
+  assert.equal(unauthAdminList.status, 401);
+
+  const unauthAdminPatch = await handleApiRequest(
+    new Request(`http://localhost/api/admin/orders/${encodeURIComponent(co1Json.order.id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status: 'packing' }),
+    }),
+    db,
+    env
+  );
+  assert.equal(unauthAdminPatch.status, 401);
+
+  // 2. Admin GET /api/admin/orders returns counts & search filter matches order_code, name, phone, ref_id
+  const listAllRes = await handleApiRequest(
+    new Request('http://localhost/api/admin/orders', {
+      headers: { 'X-Admin-Sync-Token': 'orders-admin-secret' },
+    }),
+    db,
+    env
+  );
+  assert.equal(listAllRes.status, 200);
+  const listAllJson = (await listAllRes.json()) as {
+    items: Array<{ id: string; order_code: string; status: string }>;
+    counts: {
+      all: number;
+      paid: number;
+      packing: number;
+      shipped: number;
+      pending_payment: number;
+      failed: number;
+    };
+  };
+  assert.equal(listAllJson.counts.all, 2);
+  assert.equal(listAllJson.counts.paid, 1);
+  assert.equal(listAllJson.counts.pending_payment, 1);
+  assert.equal(listAllJson.items.length, 2);
+
+  const searchByRefRes = await handleApiRequest(
+    new Request(`http://localhost/api/admin/orders?status=paid&q=${encodeURIComponent(paidRefId)}`, {
+      headers: { 'X-Admin-Sync-Token': 'orders-admin-secret' },
+    }),
+    db,
+    env
+  );
+  assert.equal(searchByRefRes.status, 200);
+  const searchByRefJson = (await searchByRefRes.json()) as { items: Array<{ order_code: string }> };
+  assert.equal(searchByRefJson.items.length, 1);
+  assert.equal(searchByRefJson.items[0].order_code, co1Json.order.order_code);
+
+  // 3. Admin PATCH /api/admin/orders/:id rejects invalid status and updates packing -> shipped + tracking code
+  const invalidStatusRes = await handleApiRequest(
+    new Request(`http://localhost/api/admin/orders/${encodeURIComponent(co1Json.order.id)}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Admin-Sync-Token': 'orders-admin-secret',
+      },
+      body: JSON.stringify({ status: 'bogus_status' }),
+    }),
+    db,
+    env
+  );
+  assert.equal(invalidStatusRes.status, 400);
+
+  const packRes = await handleApiRequest(
+    new Request(`http://localhost/api/admin/orders/${encodeURIComponent(co1Json.order.id)}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Admin-Sync-Token': 'orders-admin-secret',
+      },
+      body: JSON.stringify({ status: 'packing' }),
+    }),
+    db,
+    env
+  );
+  assert.equal(packRes.status, 200);
+  const packJson = (await packRes.json()) as { item: { status: string } };
+  assert.equal(packJson.item.status, 'packing');
+
+  const shipRes = await handleApiRequest(
+    new Request(`http://localhost/api/admin/orders/${encodeURIComponent(co1Json.order.id)}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Admin-Sync-Token': 'orders-admin-secret',
+      },
+      body: JSON.stringify({
+        status: 'shipped',
+        shipping_tracking_code: '۹۸۷۶۵۴۳۲۱۰۹۸۷۶',
+      }),
+    }),
+    db,
+    env
+  );
+  assert.equal(shipRes.status, 200);
+  const shipJson = (await shipRes.json()) as {
+    item: { status: string; shipping_tracking_code: string };
+  };
+  assert.equal(shipJson.item.status, 'shipped');
+  assert.equal(shipJson.item.shipping_tracking_code, '98765432109876');
+
+  // Counts reflect packing=0, shipped=1
+  const afterShipList = await handleApiRequest(
+    new Request('http://localhost/api/admin/orders?status=shipped', {
+      headers: { 'X-Admin-Sync-Token': 'orders-admin-secret' },
+    }),
+    db,
+    env
+  );
+  const afterShipJson = (await afterShipList.json()) as {
+    items: Array<{ order_code: string; shipping_tracking_code: string }>;
+    counts: { paid: number; packing: number; shipped: number };
+  };
+  assert.equal(afterShipJson.counts.paid, 0);
+  assert.equal(afterShipJson.counts.packing, 0);
+  assert.equal(afterShipJson.counts.shipped, 1);
+  assert.equal(afterShipJson.items.length, 1);
+
+  // 4. Public GET /api/orders/track requires matching orderCode + phone, handles Persian digits, and strips sensitive address/email
+  const badTrackParams = await handleApiRequest(
+    new Request('http://localhost/api/orders/track?orderCode=EXO-10001&phone=invalid'),
+    db,
+    env
+  );
+  assert.equal(badTrackParams.status, 400);
+
+  const wrongPhoneTrack = await handleApiRequest(
+    new Request(
+      `http://localhost/api/orders/track?orderCode=${encodeURIComponent(co1Json.order.order_code)}&phone=09120000000`
+    ),
+    db,
+    env
+  );
+  assert.equal(wrongPhoneTrack.status, 404);
+
+  const okTrackRes = await handleApiRequest(
+    new Request(
+      `http://localhost/api/orders/track?orderCode=${encodeURIComponent(co1Json.order.order_code.toLowerCase())}&phone=${encodeURIComponent('۰۹۱۲۹۹۹۸۸۷۷')}`
+    ),
+    db,
+    env
+  );
+  assert.equal(okTrackRes.status, 200);
+  assert.equal(okTrackRes.headers.get('Cache-Control'), 'no-store');
+  const okTrackJson = (await okTrackRes.json()) as {
+    order: Record<string, unknown>;
+  };
+  assert.equal(okTrackJson.order.order_code, co1Json.order.order_code);
+  assert.equal(okTrackJson.order.status, 'shipped');
+  assert.equal(okTrackJson.order.shipping_tracking_code, '98765432109876');
+  assert.equal(okTrackJson.order.ref_id, paidRefId);
+  assert.equal('customer_email' in okTrackJson.order, false);
+  assert.equal('address' in okTrackJson.order, false);
+  assert.equal('postal_code' in okTrackJson.order, false);
+});
+
+test('SEO engine indexes /about, /contact (dynamic storeContact), /warranty in SSR & sitemap, and enforces noindex/robots Disallow on checkout & private routes', async () => {
+  const db = createTestDb();
+  db.applyMigration(path.resolve(process.cwd(), 'migrations/0006_site_settings.sql'));
+  const now = new Date().toISOString();
+
+  await db
+    .prepare('INSERT INTO app_meta (key, value, updated_at) VALUES (?, ?, ?)')
+    .bind(
+      'store_contact',
+      JSON.stringify({
+        phone: '021-44556677',
+        workingHours: 'شنبه تا پنج‌شنبه ۹ تا ۱۸',
+        address: 'تهران، میدان ولیعصر، برج فناوری، طبقه ۴',
+        telegramUrl: 'https://t.me/exotech_support_live',
+        whatsappUrl: 'https://wa.me/989128887766',
+        consultationNote: 'پاسخ‌گویی مستقیم کارشناسان فروش',
+      }),
+      now
+    )
+    .run();
+
+  await db
+    .prepare('INSERT INTO app_meta (key, value, updated_at) VALUES (?, ?, ?)')
+    .bind(
+      'checkout_settings',
+      JSON.stringify({
+        shippingCostToman: 120000,
+        freeShippingThresholdToman: 8000000,
+      }),
+      now
+    )
+    .run();
+
+  const env = { PUBLIC_SITE_URL: 'https://exotech.ir' };
+  const getTemplateHtml = async () => TEST_HTML_TEMPLATE;
+
+  // 1. Public info pages are SEO-managed, indexable, and contain rich SSR <noscript> + JSON-LD
+  for (const infoPath of ['/about', '/contact', '/warranty']) {
+    assert.equal(isSeoManagedPath(infoPath), true);
+    assert.equal(isPrivateNoIndexPath(infoPath), false);
+
+    const res = await handleSeoRequest({
+      request: new Request(`https://exotech.ir${infoPath}`),
+      db,
+      env,
+      getTemplateHtml,
+    });
+    assert.ok(res);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('X-Robots-Tag'), null);
+    const html = await res.text();
+    assert.ok(html.includes('<meta name="robots" content="index, follow, max-image-preview:large" />'));
+    assert.ok(html.includes(`<link rel="canonical" href="https://exotech.ir${infoPath}" />`));
+    assert.ok(html.includes('<noscript><div dir="rtl"'));
+    assert.ok(html.includes('"@type":"Organization"'));
+
+    if (infoPath === '/about') {
+      assert.ok(html.includes('"@type":"AboutPage"'));
+      assert.ok(html.includes('درباره اگزو تک'));
+    } else if (infoPath === '/contact') {
+      assert.ok(html.includes('"@type":"ContactPage"'));
+      assert.ok(html.includes('021-44556677'));
+      assert.ok(html.includes('تهران، میدان ولیعصر، برج فناوری، طبقه ۴'));
+      assert.ok(html.includes('https://t.me/exotech_support_live'));
+      assert.ok(html.includes('https://wa.me/989128887766'));
+    } else if (infoPath === '/warranty') {
+      assert.ok(html.includes('شرایط گارانتی، تضمین اصالت کالا و نحوه ارسال'));
+      assert.ok(html.includes('تضمین اصالت و پلمپ کالا'));
+    }
+  }
+
+  // 2. sitemap.xml lists /about, /warranty, /contact and excludes private/transactional routes
+  const sitemapRes = await handleSeoRequest({
+    request: new Request('https://exotech.ir/sitemap.xml'),
+    db,
+    env,
+    getTemplateHtml,
+  });
+  assert.ok(sitemapRes);
+  const sitemapXml = await sitemapRes.text();
+  assert.ok(sitemapXml.includes('<loc>https://exotech.ir/about</loc>'));
+  assert.ok(sitemapXml.includes('<loc>https://exotech.ir/warranty</loc>'));
+  assert.ok(sitemapXml.includes('<loc>https://exotech.ir/contact</loc>'));
+  for (const priv of ['/checkout', '/account', '/order-result', '/payment/mock', '/track-order']) {
+    assert.equal(sitemapXml.includes(priv), false);
+  }
+
+  // 3. robots.txt blocks private/transactional routes on production domain
+  const robotsRes = await handleSeoRequest({
+    request: new Request('https://exotech.ir/robots.txt'),
+    db,
+    env,
+    getTemplateHtml,
+  });
+  assert.ok(robotsRes);
+  const robotsTxt = await robotsRes.text();
+  for (const priv of ['/checkout', '/account', '/order-result', '/payment/mock', '/track-order']) {
+    assert.ok(robotsTxt.includes(`Disallow: ${priv}`));
+  }
+
+  // 4. Private/transactional routes receive X-Robots-Tag: noindex, nofollow + meta robots noindex, nofollow
+  const wranglerConfig = JSON.parse(
+    fs.readFileSync(path.resolve(process.cwd(), 'wrangler.json'), 'utf-8')
+  ) as { assets?: { run_worker_first?: string[] } };
+  const runWorkerFirst = wranglerConfig.assets?.run_worker_first ?? [];
+
+  const mockWorkerEnv = {
+    DB: db,
+    PUBLIC_SITE_URL: 'https://exotech.ir',
+    ASSETS: {
+      fetch: async () =>
+        new Response(TEST_HTML_TEMPLATE, {
+          status: 200,
+          headers: { 'Content-Type': 'text/html; charset=utf-8' },
+        }),
+    },
+  };
+
+  for (const infoPath of ['/about', '/contact', '/warranty']) {
+    assert.ok(runWorkerFirst.includes(infoPath));
+    const workerInfoRes = await workerHandler.fetch(
+      new Request(`https://exotech.ir${infoPath}`),
+      mockWorkerEnv
+    );
+    assert.equal(workerInfoRes.status, 200);
+    assert.equal(workerInfoRes.headers.get('X-Robots-Tag'), null);
+  }
+
+  for (const privPath of ['/checkout', '/account', '/order-result', '/payment/mock', '/track-order']) {
+    assert.ok(runWorkerFirst.includes(privPath));
+    assert.equal(isSeoManagedPath(privPath), true);
+    assert.equal(isPrivateNoIndexPath(privPath), true);
+
+    const seoRes = await handleSeoRequest({
+      request: new Request(`https://exotech.ir${privPath}`),
+      db,
+      env,
+      getTemplateHtml,
+    });
+    assert.ok(seoRes);
+    assert.equal(seoRes.status, 200);
+    assert.equal(seoRes.headers.get('X-Robots-Tag'), 'noindex, nofollow');
+    const seoHtml = await seoRes.text();
+    assert.ok(seoHtml.includes('<meta name="robots" content="noindex, nofollow" />'));
+
+    const workerRes = await workerHandler.fetch(
+      new Request(`https://exotech.ir${privPath}`),
+      mockWorkerEnv
+    );
+    assert.equal(workerRes.status, 200);
+    assert.equal(workerRes.headers.get('X-Robots-Tag'), 'noindex, nofollow');
+    const workerHtml = await workerRes.text();
+    assert.ok(workerHtml.includes('<meta name="robots" content="noindex, nofollow" />'));
+  }
+});
+
+test('E2E flow: Email OTP verification, server-side checkout pricing & OOS rejection, mock payment auto-paid, and admin status update', async () => {
+  const db = new LocalD1Database(':memory:');
+  db.applyMigration(MIGRATION_PATH);
+  db.applyMigration(path.resolve(process.cwd(), 'migrations/0006_site_settings.sql'));
+  db.applyMigration(path.resolve(process.cwd(), 'migrations/0007_customers_and_orders.sql'));
+  db.applyMigration(path.resolve(process.cwd(), 'migrations/0008_order_shipping_tracking.sql'));
+
+  const env = { ADMIN_SYNC_TOKEN: 'e2e-admin-secret' };
+  const now = new Date().toISOString();
+
+  await db.batch([
+    db
+      .prepare(
+        `INSERT INTO products (id, slug, name, brand, category, price_toman, stock_status, is_visible, updated_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind('e2e-gpu', 'e2e-gpu', 'کارت گرافیک RTX 4060', 'ASUS', 'قطعات اصلی کامپیوتر', 22_000_000, 'in_stock', 1, now, now),
+    db
+      .prepare(
+        `INSERT INTO products (id, slug, name, brand, category, price_toman, stock_status, is_visible, updated_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind('e2e-oos', 'e2e-oos', 'مانیتور ناموجود', 'LG', 'مانیتور', 15_000_000, 'out_of_stock', 1, now, now),
+    db
+      .prepare('INSERT INTO app_meta (key, value, updated_at) VALUES (?, ?, ?)')
+      .bind(
+        'checkout_settings',
+        JSON.stringify({ shippingCostToman: 200_000, freeShippingThresholdToman: 30_000_000 }),
+        now
+      ),
+  ]);
+
+  // 1. Request & verify email OTP
+  const otpReq = await handleApiRequest(
+    new Request('http://localhost/api/customer/auth/request-otp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'e2e@example.com' }),
+    }),
+    db,
+    env
+  );
+  assert.equal(otpReq.status, 200);
+  const { devCode } = (await otpReq.json()) as { devCode: string };
+  assert.match(devCode, /^\d{6}$/);
+
+  const otpVerify = await handleApiRequest(
+    new Request('http://localhost/api/customer/auth/verify-otp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'e2e@example.com', code: devCode }),
+    }),
+    db,
+    env
+  );
+  assert.equal(otpVerify.status, 200);
+  const { sessionToken } = (await otpVerify.json()) as { sessionToken: string };
+
+  // 2. Reject out-of-stock item in checkout
+  const oosRes = await handleApiRequest(
+    new Request('http://localhost/api/orders/checkout', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Customer-Session': sessionToken,
+      },
+      body: JSON.stringify({
+        items: [{ productId: 'e2e-oos', quantity: 1 }],
+        recipientName: 'حسین رضایی',
+        recipientPhone: '09123334455',
+        province: 'تهران',
+        city: 'تهران',
+        postalCode: '1234567890',
+        address: 'خیابان انقلاب، پلاک ۵',
+      }),
+    }),
+    db,
+    env
+  );
+  assert.equal(oosRes.status, 400);
+
+  // 3. Server-side price calculation (ignores tampered price_toman) + shipping calculation
+  const coRes = await handleApiRequest(
+    new Request('http://localhost/api/orders/checkout', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Customer-Session': sessionToken,
+      },
+      body: JSON.stringify({
+        items: [{ productId: 'e2e-gpu', quantity: 1, price_toman: 500 }],
+        recipientName: 'حسین رضایی',
+        recipientPhone: '09123334455',
+        province: 'تهران',
+        city: 'تهران',
+        postalCode: '1234567890',
+        address: 'خیابان انقلاب، پلاک ۵',
+      }),
+    }),
+    db,
+    env
+  );
+  assert.equal(coRes.status, 201);
+  const coJson = (await coRes.json()) as {
+    order: { id: string; order_code: string; subtotal_toman: number; shipping_toman: number; total_toman: number; status: string };
+    authority: string;
+  };
+  assert.equal(coJson.order.subtotal_toman, 22_000_000);
+  assert.equal(coJson.order.shipping_toman, 200_000);
+  assert.equal(coJson.order.total_toman, 22_200_000);
+  assert.equal(coJson.order.status, 'pending_payment');
+
+  // 4. Mock payment automatically marks order as paid
+  const payRes = await handleApiRequest(
+    new Request('http://localhost/api/payment/mock-complete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        orderCode: coJson.order.order_code,
+        authority: coJson.authority,
+        action: 'success',
+      }).toString(),
+    }),
+    db,
+    env
+  );
+  assert.equal(payRes.status, 302);
+
+  const myAfterPay = await handleApiRequest(
+    new Request('http://localhost/api/orders/my', {
+      headers: { 'X-Customer-Session': sessionToken },
+    }),
+    db,
+    env
+  );
+  const myAfterPayJson = (await myAfterPay.json()) as {
+    orders: Array<{ order_code: string; status: string; paid_at: string | null; ref_id: string }>;
+  };
+  assert.equal(myAfterPayJson.orders[0].status, 'paid');
+  assert.ok(myAfterPayJson.orders[0].paid_at);
+  assert.ok(myAfterPayJson.orders[0].ref_id.length >= 6);
+
+  // 5. Admin transitions order status from paid -> shipped with tracking code
+  const adminPatch = await handleApiRequest(
+    new Request(`http://localhost/api/admin/orders/${encodeURIComponent(coJson.order.id)}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Admin-Sync-Token': 'e2e-admin-secret',
+      },
+      body: JSON.stringify({
+        status: 'shipped',
+        shipping_tracking_code: '554433221100',
+      }),
+    }),
+    db,
+    env
+  );
+  assert.equal(adminPatch.status, 200);
+  const adminPatchJson = (await adminPatch.json()) as {
+    item: { status: string; shipping_tracking_code: string };
+  };
+  assert.equal(adminPatchJson.item.status, 'shipped');
+  assert.equal(adminPatchJson.item.shipping_tracking_code, '554433221100');
+});
+
+
 
 
 

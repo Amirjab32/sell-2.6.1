@@ -47,8 +47,11 @@ test('getStockMeta and getOrderStatusMeta return Persian labels', () => {
   assert.equal(getStockMeta('call').label, 'استعلام قیمت و موجودی');
   assert.equal(getStockMeta('out_of_stock').label, 'ناموجود');
   assert.equal(getOrderStatusMeta('paid').label, 'پرداخت موفق');
+  assert.equal(getOrderStatusMeta('packing').label, 'در حال بسته‌بندی');
+  assert.equal(getOrderStatusMeta('shipped').label, 'ارسال شده');
   assert.equal(getOrderStatusMeta('pending_payment').label, 'در انتظار پرداخت');
   assert.equal(getOrderStatusMeta('failed').label, 'پرداخت ناموفق');
+  assert.equal(getOrderStatusMeta('cancelled').label, 'لغو شده');
 });
 
 test('getProductImageUrl normalizes valid paths, resolves MEDIA_BASE_URL, and falls back cleanly', () => {
