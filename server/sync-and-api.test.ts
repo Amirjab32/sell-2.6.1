@@ -2730,6 +2730,506 @@ test('E2E flow: Email OTP verification, server-side checkout pricing & OOS rejec
   assert.equal(adminPatchJson.item.shipping_tracking_code, '554433221100');
 });
 
+test('Migration 0008_customer_passwords_addresses, password auth (/api/auth/*), and address book CRUD (/api/account/addresses)', async () => {
+  const db = new LocalD1Database(':memory:');
+  db.applyMigration(MIGRATION_PATH);
+  db.applyMigration(path.resolve(process.cwd(), 'migrations/0007_customers_and_orders.sql'));
+  db.applyMigration(path.resolve(process.cwd(), 'migrations/0008_customer_passwords_addresses.sql'));
+  db.applyMigration(path.resolve(process.cwd(), 'migrations/0008_order_shipping_tracking.sql'));
+  // Re-applying must remain idempotent
+  db.applyMigration(path.resolve(process.cwd(), 'migrations/0008_customer_passwords_addresses.sql'));
+
+  // Verify schema columns and tables
+  const custCols = (await db.prepare('PRAGMA table_info(customers)').all<{ name: string }>()).results.map((c) => c.name);
+  assert.ok(custCols.includes('password_hash'));
+  assert.ok(custCols.includes('password_salt'));
+
+  const otpCols = (await db.prepare('PRAGMA table_info(customer_otps)').all<{ name: string }>()).results.map((c) => c.name);
+  assert.ok(otpCols.includes('purpose'));
+
+  // 1. Login with non-existent email returns exact 404 message
+  const notFoundLoginRes = await handleApiRequest(
+    new Request('http://localhost/api/auth/login-password', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'nobody@example.com', password: 'Password123!' }),
+    }),
+    db,
+    {}
+  );
+  assert.equal(notFoundLoginRes.status, 404);
+  const notFoundJson = (await notFoundLoginRes.json()) as { error: string };
+  assert.equal(notFoundJson.error, 'حسابی با این ایمیل یافت نشد');
+
+  // 2. Request OTP for register & test /api/auth/register
+  const regOtpRes = await handleApiRequest(
+    new Request('http://localhost/api/customer/auth/request-otp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'amir@example.com', purpose: 'register' }),
+    }),
+    db,
+    {}
+  );
+  assert.equal(regOtpRes.status, 200);
+  const { devCode: regCode } = (await regOtpRes.json()) as { devCode: string };
+
+  // Short password (< 8) is rejected without consuming OTP
+  const shortPassRes = await handleApiRequest(
+    new Request('http://localhost/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'amir@example.com',
+        code: regCode,
+        fullName: 'امیرحسین جابری',
+        phone: '۰۹۱۲۳۴۵۶۷۸۹',
+        password: '123',
+      }),
+    }),
+    db,
+    {}
+  );
+  assert.equal(shortPassRes.status, 400);
+
+  // Valid registration succeeds (201), stores PBKDF2 hash+salt, never leaks hash/salt
+  const registerRes = await handleApiRequest(
+    new Request('http://localhost/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'amir@example.com',
+        code: regCode,
+        fullName: 'امیرحسین جابری',
+        phone: '۰۹۱۲۳۴۵۶۷۸۹',
+        password: 'MyPassword#2026',
+      }),
+    }),
+    db,
+    {}
+  );
+  assert.equal(registerRes.status, 201);
+  assert.ok(registerRes.headers.get('Set-Cookie')?.includes('exo_cust_sid='));
+  const regJson = (await registerRes.json()) as {
+    sessionToken: string;
+    customer: Record<string, unknown>;
+  };
+  assert.ok(regJson.sessionToken.length >= 32);
+  assert.equal(regJson.customer.email, 'amir@example.com');
+  assert.equal(regJson.customer.full_name, 'امیرحسین جابری');
+  assert.equal(regJson.customer.phone, '09123456789');
+  assert.equal(regJson.customer.has_password, true);
+  assert.equal('password_hash' in regJson.customer, false);
+  assert.equal('password_salt' in regJson.customer, false);
+
+  const dbCust = await db
+    .prepare('SELECT password_hash, password_salt FROM customers WHERE email = ?')
+    .bind('amir@example.com')
+    .first<{ password_hash: string; password_salt: string }>();
+  assert.ok(dbCust);
+  assert.notEqual(dbCust.password_hash, 'MyPassword#2026');
+  assert.equal(dbCust.password_hash.length, 64);
+  assert.equal(dbCust.password_salt.length, 32);
+
+  // Duplicate register returns 409
+  const dupRegRes = await handleApiRequest(
+    new Request('http://localhost/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'amir@example.com',
+        code: regCode,
+        fullName: 'تکراری',
+        phone: '09123456789',
+        password: 'AnotherPassword123',
+      }),
+    }),
+    db,
+    {}
+  );
+  assert.equal(dupRegRes.status, 409);
+
+  // 3. Login with wrong password -> 401, correct password -> 200
+  const badPassLogin = await handleApiRequest(
+    new Request('http://localhost/api/auth/login-password', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'amir@example.com', password: 'WrongPassword123' }),
+    }),
+    db,
+    {}
+  );
+  assert.equal(badPassLogin.status, 401);
+
+  const okLogin = await handleApiRequest(
+    new Request('http://localhost/api/auth/login-password', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'amir@example.com', password: 'MyPassword#2026' }),
+    }),
+    db,
+    {}
+  );
+  assert.equal(okLogin.status, 200);
+  const okLoginJson = (await okLogin.json()) as { sessionToken: string };
+  assert.ok(okLoginJson.sessionToken.length >= 32);
+
+  // 4. Change password requires auth, verifies currentPassword, keeps current session & revokes other sessions
+  const unauthChangePass = await handleApiRequest(
+    new Request('http://localhost/api/auth/change-password', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ currentPassword: 'MyPassword#2026', newPassword: 'ChangedPass#2026' }),
+    }),
+    db,
+    {}
+  );
+  assert.equal(unauthChangePass.status, 401);
+
+  const wrongCurrentChange = await handleApiRequest(
+    new Request('http://localhost/api/auth/change-password', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Customer-Session': okLoginJson.sessionToken,
+      },
+      body: JSON.stringify({ currentPassword: 'WrongCurrent', newPassword: 'ChangedPass#2026' }),
+    }),
+    db,
+    {}
+  );
+  assert.equal(wrongCurrentChange.status, 401);
+
+  const okChange = await handleApiRequest(
+    new Request('http://localhost/api/auth/change-password', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Customer-Session': okLoginJson.sessionToken,
+      },
+      body: JSON.stringify({ currentPassword: 'MyPassword#2026', newPassword: 'ChangedPass#2026' }),
+    }),
+    db,
+    {}
+  );
+  assert.equal(okChange.status, 200);
+
+  // Earlier session (from register) was revoked, while okLoginJson.sessionToken stays valid
+  const revokedSessionMe = await handleApiRequest(
+    new Request('http://localhost/api/customer/me', {
+      headers: { 'X-Customer-Session': regJson.sessionToken },
+    }),
+    db,
+    {}
+  );
+  assert.equal(revokedSessionMe.status, 401);
+
+  const keptSessionMe = await handleApiRequest(
+    new Request('http://localhost/api/customer/me', {
+      headers: { 'X-Customer-Session': okLoginJson.sessionToken },
+    }),
+    db,
+    {}
+  );
+  assert.equal(keptSessionMe.status, 200);
+
+  // 5. Reset password via OTP
+  // Backdate last OTP created_at so cooldown doesn't block in fast test
+  await db.prepare('UPDATE customer_otps SET created_at = ? WHERE email = ?').bind('2020-01-01T00:00:00.000Z', 'amir@example.com').run();
+  const resetOtpRes = await handleApiRequest(
+    new Request('http://localhost/api/customer/auth/request-otp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'amir@example.com', purpose: 'reset_password' }),
+    }),
+    db,
+    {}
+  );
+  assert.equal(resetOtpRes.status, 200);
+  const { devCode: resetCode } = (await resetOtpRes.json()) as { devCode: string };
+
+  const resetRes = await handleApiRequest(
+    new Request('http://localhost/api/auth/reset-password', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'amir@example.com',
+        code: resetCode,
+        newPassword: 'ResetFinal#2026',
+      }),
+    }),
+    db,
+    {}
+  );
+  assert.equal(resetRes.status, 200);
+  const resetJson = (await resetRes.json()) as { ok: boolean; sessionToken: string };
+  assert.equal(resetJson.ok, true);
+
+  // Old password fails, new password works
+  const oldAfterReset = await handleApiRequest(
+    new Request('http://localhost/api/auth/login-password', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'amir@example.com', password: 'ChangedPass#2026' }),
+    }),
+    db,
+    {}
+  );
+  assert.equal(oldAfterReset.status, 401);
+
+  const newAfterReset = await handleApiRequest(
+    new Request('http://localhost/api/auth/login-password', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'amir@example.com', password: 'ResetFinal#2026' }),
+    }),
+    db,
+    {}
+  );
+  assert.equal(newAfterReset.status, 200);
+  const { sessionToken: activeToken } = (await newAfterReset.json()) as { sessionToken: string };
+
+  // 6. Legacy OTP-only user can set initial password via /api/auth/change-password without currentPassword
+  const otpUserReq = await handleApiRequest(
+    new Request('http://localhost/api/customer/auth/request-otp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'otpuser@example.com' }),
+    }),
+    db,
+    {}
+  );
+  const { devCode: otpUserCode } = (await otpUserReq.json()) as { devCode: string };
+  const otpUserVerify = await handleApiRequest(
+    new Request('http://localhost/api/customer/auth/verify-otp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'otpuser@example.com', code: otpUserCode }),
+    }),
+    db,
+    {}
+  );
+  assert.equal(otpUserVerify.status, 200);
+  const { sessionToken: otpUserToken, customer: otpUserCust } = (await otpUserVerify.json()) as {
+    sessionToken: string;
+    customer: { has_password?: boolean };
+  };
+  assert.equal(otpUserCust.has_password, false);
+
+  const setFirstPassRes = await handleApiRequest(
+    new Request('http://localhost/api/auth/change-password', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Customer-Session': otpUserToken,
+      },
+      body: JSON.stringify({ newPassword: 'FirstSetPass#2026' }),
+    }),
+    db,
+    {}
+  );
+  assert.equal(setFirstPassRes.status, 200);
+  const setFirstPassJson = (await setFirstPassRes.json()) as { customer: { has_password?: boolean } };
+  assert.equal(setFirstPassJson.customer.has_password, true);
+
+  // 7. Customer Address Book CRUD (/api/account/addresses) + ownership isolation
+  const unauthAddrGet = await handleApiRequest(new Request('http://localhost/api/account/addresses'), db, {});
+  assert.equal(unauthAddrGet.status, 401);
+
+  // Invalid postal code rejected
+  const badAddrPost = await handleApiRequest(
+    new Request('http://localhost/api/account/addresses', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Customer-Session': activeToken,
+      },
+      body: JSON.stringify({
+        title: 'خانه',
+        recipient_name: 'امیرحسین جابری',
+        recipient_phone: '09123456789',
+        province: 'تهران',
+        city: 'تهران',
+        address: 'خیابان ولیعصر، کوچه اول، پلاک ۱۲',
+        postal_code: '123',
+      }),
+    }),
+    db,
+    {}
+  );
+  assert.equal(badAddrPost.status, 400);
+
+  // First valid address automatically becomes default
+  const addr1Res = await handleApiRequest(
+    new Request('http://localhost/api/account/addresses', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Customer-Session': activeToken,
+      },
+      body: JSON.stringify({
+        title: 'منزل',
+        recipient_name: 'امیرحسین جابری',
+        recipient_phone: '۰۹۱۲۳۴۵۶۷۸۹',
+        province: 'تهران',
+        city: 'تهران',
+        address: 'خیابان ولیعصر، کوچه اول، پلاک ۱۲',
+        postal_code: '۱۲۳۴۵۶۷۸۹۰',
+      }),
+    }),
+    db,
+    {}
+  );
+  assert.equal(addr1Res.status, 201);
+  const addr1Json = (await addr1Res.json()) as {
+    item: { id: string; is_default: boolean; recipient_phone: string; postal_code: string };
+  };
+  assert.equal(addr1Json.item.is_default, true);
+  assert.equal(addr1Json.item.recipient_phone, '09123456789');
+  assert.equal(addr1Json.item.postal_code, '1234567890');
+
+  // Second address with is_default: true demotes the first
+  const addr2Res = await handleApiRequest(
+    new Request('http://localhost/api/account/addresses', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Customer-Session': activeToken,
+      },
+      body: JSON.stringify({
+        title: 'محل کار',
+        recipientName: 'امیر جابری',
+        recipientPhone: '09351112233',
+        province: 'البرز',
+        city: 'کرج',
+        address: 'بلوار طالقانی، ساختمان فناوری، واحد ۴',
+        postalCode: '3144455566',
+        isDefault: true,
+      }),
+    }),
+    db,
+    {}
+  );
+  assert.equal(addr2Res.status, 201);
+  const addr2Json = (await addr2Res.json()) as { item: { id: string; is_default: boolean } };
+  assert.equal(addr2Json.item.is_default, true);
+
+  const listAddrRes = await handleApiRequest(
+    new Request('http://localhost/api/account/addresses', {
+      headers: { 'X-Customer-Session': activeToken },
+    }),
+    db,
+    {}
+  );
+  assert.equal(listAddrRes.status, 200);
+  const listAddrJson = (await listAddrRes.json()) as {
+    items: Array<{ id: string; is_default: boolean }>;
+  };
+  assert.equal(listAddrJson.items.length, 2);
+  assert.equal(listAddrJson.items[0].id, addr2Json.item.id);
+  assert.equal(listAddrJson.items[0].is_default, true);
+  assert.equal(listAddrJson.items[1].id, addr1Json.item.id);
+  assert.equal(listAddrJson.items[1].is_default, false);
+
+  // Other customer cannot update or delete amir's address (returns 404)
+  const otherPutRes = await handleApiRequest(
+    new Request(`http://localhost/api/account/addresses/${encodeURIComponent(addr1Json.item.id)}`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Customer-Session': otpUserToken,
+      },
+      body: JSON.stringify({ title: 'هک' }),
+    }),
+    db,
+    {}
+  );
+  assert.equal(otherPutRes.status, 404);
+
+  const otherDelRes = await handleApiRequest(
+    new Request(`http://localhost/api/account/addresses/${encodeURIComponent(addr1Json.item.id)}`, {
+      method: 'DELETE',
+      headers: { 'X-Customer-Session': otpUserToken },
+    }),
+    db,
+    {}
+  );
+  assert.equal(otherDelRes.status, 404);
+
+  // Update first address
+  const updateAddrRes = await handleApiRequest(
+    new Request(`http://localhost/api/account/addresses/${encodeURIComponent(addr1Json.item.id)}`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Customer-Session': activeToken,
+      },
+      body: JSON.stringify({ title: 'منزل جدید', city: 'ری' }),
+    }),
+    db,
+    {}
+  );
+  assert.equal(updateAddrRes.status, 200);
+  const updateAddrJson = (await updateAddrRes.json()) as { item: { title: string; city: string } };
+  assert.equal(updateAddrJson.item.title, 'منزل جدید');
+  assert.equal(updateAddrJson.item.city, 'ری');
+
+  // Deleting default address (addr2) promotes addr1 back to default
+  const delDefaultRes = await handleApiRequest(
+    new Request(`http://localhost/api/account/addresses/${encodeURIComponent(addr2Json.item.id)}`, {
+      method: 'DELETE',
+      headers: { 'X-Customer-Session': activeToken },
+    }),
+    db,
+    {}
+  );
+  assert.equal(delDefaultRes.status, 200);
+
+  const afterDelList = await handleApiRequest(
+    new Request('http://localhost/api/account/addresses', {
+      headers: { 'X-Customer-Session': activeToken },
+    }),
+    db,
+    {}
+  );
+  const afterDelJson = (await afterDelList.json()) as {
+    items: Array<{ id: string; is_default: boolean }>;
+  };
+  assert.equal(afterDelJson.items.length, 1);
+  assert.equal(afterDelJson.items[0].id, addr1Json.item.id);
+  assert.equal(afterDelJson.items[0].is_default, true);
+});
+
+test('schema-compat upgrades partial 0007 DB without migration 0008_customer_passwords_addresses', async () => {
+  const db = new LocalD1Database(':memory:');
+  db.applyMigration(MIGRATION_PATH);
+  db.applyMigration(path.resolve(process.cwd(), 'migrations/0007_customers_and_orders.sql'));
+
+  const res = await handleApiRequest(
+    new Request('http://localhost/api/auth/login-password', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'compat@example.com', password: 'Password123!' }),
+    }),
+    db,
+    {}
+  );
+  assert.equal(res.status, 404);
+
+  const custCols = (await db.prepare('PRAGMA table_info(customers)').all<{ name: string }>()).results.map((c) => c.name);
+  assert.ok(custCols.includes('password_hash'));
+  assert.ok(custCols.includes('password_salt'));
+
+  const otpCols = (await db.prepare('PRAGMA table_info(customer_otps)').all<{ name: string }>()).results.map((c) => c.name);
+  assert.ok(otpCols.includes('purpose'));
+
+  const addrTable = await db
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'customer_addresses'")
+    .first<{ name: string }>();
+  assert.equal(addrTable?.name, 'customer_addresses');
+});
+
+
 
 
 

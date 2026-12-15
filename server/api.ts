@@ -36,8 +36,17 @@ import {
 } from './product-admin';
 import {
   buildCustomerSessionCookie,
+  changeCustomerPassword,
+  createCustomerAddress,
+  deleteCustomerAddress,
+  extractCustomerSession,
+  listCustomerAddresses,
+  loginCustomerWithPassword,
   logoutCustomerSession,
+  registerCustomerWithPassword,
   requestCustomerOtp,
+  resetCustomerPassword,
+  updateCustomerAddress,
   updateCustomerProfile,
   verifyCustomerOtp,
   verifyCustomerSession,
@@ -721,15 +730,15 @@ export async function handleApiRequest(
       return privateJsonResponse({ item: result.item }, 200);
     }
 
-    // 10. Customer Email OTP Auth, Profile, Orders & Payment Gateway Routes
+    // 10. Customer Email OTP Auth, Password Auth, Profile, Address Book, Orders & Payment Gateway Routes
     if (pathname === '/api/customer/auth/request-otp' && request.method === 'POST') {
-      let body: { email?: unknown };
+      let body: { email?: unknown; purpose?: unknown };
       try {
-        body = (await request.json()) as { email?: unknown };
+        body = (await request.json()) as { email?: unknown; purpose?: unknown };
       } catch {
         return privateJsonResponse({ error: 'Invalid JSON request body' }, 400);
       }
-      const result = await requestCustomerOtp(db, env, body?.email);
+      const result = await requestCustomerOtp(db, env, body?.email, fetch, body?.purpose);
       if (result.ok === false) {
         return privateJsonResponse({ error: result.error }, result.status);
       }
@@ -758,6 +767,98 @@ export async function handleApiRequest(
           'Set-Cookie': buildCustomerSessionCookie(result.sessionToken, request),
         }
       );
+    }
+
+    if (pathname === '/api/auth/register' && request.method === 'POST') {
+      let body: unknown;
+      try {
+        body = await request.json();
+      } catch {
+        return privateJsonResponse({ error: 'Invalid JSON request body' }, 400);
+      }
+      const result = await registerCustomerWithPassword(db, body);
+      if (result.ok === false) {
+        return privateJsonResponse({ error: result.error }, result.status);
+      }
+      return privateJsonResponse(
+        {
+          sessionToken: result.sessionToken,
+          expiresAt: result.expiresAt,
+          customer: result.customer,
+        },
+        201,
+        {
+          'Set-Cookie': buildCustomerSessionCookie(result.sessionToken, request),
+        }
+      );
+    }
+
+    if (pathname === '/api/auth/login-password' && request.method === 'POST') {
+      let body: unknown;
+      try {
+        body = await request.json();
+      } catch {
+        return privateJsonResponse({ error: 'Invalid JSON request body' }, 400);
+      }
+      const result = await loginCustomerWithPassword(db, body);
+      if (result.ok === false) {
+        return privateJsonResponse({ error: result.error }, result.status);
+      }
+      return privateJsonResponse(
+        {
+          sessionToken: result.sessionToken,
+          expiresAt: result.expiresAt,
+          customer: result.customer,
+        },
+        200,
+        {
+          'Set-Cookie': buildCustomerSessionCookie(result.sessionToken, request),
+        }
+      );
+    }
+
+    if (pathname === '/api/auth/reset-password' && request.method === 'POST') {
+      let body: unknown;
+      try {
+        body = await request.json();
+      } catch {
+        return privateJsonResponse({ error: 'Invalid JSON request body' }, 400);
+      }
+      const result = await resetCustomerPassword(db, body);
+      if (result.ok === false) {
+        return privateJsonResponse({ error: result.error }, result.status);
+      }
+      return privateJsonResponse(
+        {
+          ok: true,
+          sessionToken: result.sessionToken,
+          expiresAt: result.expiresAt,
+          customer: result.customer,
+        },
+        200,
+        {
+          'Set-Cookie': buildCustomerSessionCookie(result.sessionToken, request),
+        }
+      );
+    }
+
+    if (pathname === '/api/auth/change-password' && request.method === 'POST') {
+      const auth = await verifyCustomerSession(request, db);
+      if (auth.authenticated === false) {
+        return privateJsonResponse({ error: auth.error }, auth.status);
+      }
+      let body: unknown;
+      try {
+        body = await request.json();
+      } catch {
+        return privateJsonResponse({ error: 'Invalid JSON request body' }, 400);
+      }
+      const { token } = extractCustomerSession(request);
+      const result = await changeCustomerPassword(db, auth.customer.id, body, token);
+      if (result.ok === false) {
+        return privateJsonResponse({ error: result.error }, result.status);
+      }
+      return privateJsonResponse({ ok: true, customer: result.customer }, 200);
     }
 
     if (pathname === '/api/customer/logout' && request.method === 'POST') {
@@ -791,6 +892,63 @@ export async function handleApiRequest(
         return privateJsonResponse({ error: result.error }, result.status);
       }
       return privateJsonResponse({ customer: result.customer }, 200);
+    }
+
+    if (pathname === '/api/account/addresses') {
+      const auth = await verifyCustomerSession(request, db);
+      if (auth.authenticated === false) {
+        return privateJsonResponse({ error: auth.error }, auth.status);
+      }
+
+      if (request.method === 'GET') {
+        const items = await listCustomerAddresses(db, auth.customer.id);
+        return privateJsonResponse({ items }, 200);
+      }
+
+      if (request.method === 'POST') {
+        let body: unknown;
+        try {
+          body = await request.json();
+        } catch {
+          return privateJsonResponse({ error: 'Invalid JSON request body' }, 400);
+        }
+        const result = await createCustomerAddress(db, auth.customer.id, body);
+        if (result.ok === false) {
+          return privateJsonResponse({ error: result.error }, result.status);
+        }
+        return privateJsonResponse({ item: result.item }, 201);
+      }
+    }
+
+    const accountAddressMatch = pathname.match(/^\/api\/account\/addresses\/([^/]+)$/);
+    if (accountAddressMatch) {
+      const auth = await verifyCustomerSession(request, db);
+      if (auth.authenticated === false) {
+        return privateJsonResponse({ error: auth.error }, auth.status);
+      }
+      const addressId = decodeURIComponent(accountAddressMatch[1]);
+
+      if (request.method === 'PUT') {
+        let body: unknown;
+        try {
+          body = await request.json();
+        } catch {
+          return privateJsonResponse({ error: 'Invalid JSON request body' }, 400);
+        }
+        const result = await updateCustomerAddress(db, auth.customer.id, addressId, body);
+        if (result.ok === false) {
+          return privateJsonResponse({ error: result.error }, result.status);
+        }
+        return privateJsonResponse({ item: result.item }, 200);
+      }
+
+      if (request.method === 'DELETE') {
+        const result = await deleteCustomerAddress(db, auth.customer.id, addressId);
+        if (result.ok === false) {
+          return privateJsonResponse({ error: result.error }, result.status);
+        }
+        return privateJsonResponse({ ok: true }, 200);
+      }
     }
 
     if (pathname === '/api/orders/checkout' && request.method === 'POST') {

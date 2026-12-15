@@ -123,11 +123,22 @@ export async function ensureCustomerAndOrderSchema(db: D1DatabaseLike): Promise<
         city TEXT DEFAULT '',
         address TEXT DEFAULT '',
         postal_code TEXT DEFAULT '',
+        password_hash TEXT DEFAULT NULL,
+        password_salt TEXT DEFAULT NULL,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       )`
     )
     .run();
+
+  const customersTableInfo = await db.prepare('PRAGMA table_info(customers)').all<{ name: string }>();
+  const existingCustomerCols = new Set(customersTableInfo.results.map((c) => c.name));
+  if (!existingCustomerCols.has('password_hash')) {
+    await db.prepare('ALTER TABLE customers ADD COLUMN password_hash TEXT DEFAULT NULL').run();
+  }
+  if (!existingCustomerCols.has('password_salt')) {
+    await db.prepare('ALTER TABLE customers ADD COLUMN password_salt TEXT DEFAULT NULL').run();
+  }
 
   await db
     .prepare(
@@ -135,6 +146,7 @@ export async function ensureCustomerAndOrderSchema(db: D1DatabaseLike): Promise<
         id TEXT PRIMARY KEY,
         email TEXT NOT NULL,
         code_hash TEXT NOT NULL,
+        purpose TEXT DEFAULT 'login',
         attempts INTEGER NOT NULL DEFAULT 0,
         expires_at TEXT NOT NULL,
         used_at TEXT DEFAULT NULL,
@@ -143,8 +155,39 @@ export async function ensureCustomerAndOrderSchema(db: D1DatabaseLike): Promise<
     )
     .run();
 
+  const otpsTableInfo = await db.prepare('PRAGMA table_info(customer_otps)').all<{ name: string }>();
+  const existingOtpCols = new Set(otpsTableInfo.results.map((c) => c.name));
+  if (!existingOtpCols.has('purpose')) {
+    await db.prepare("ALTER TABLE customer_otps ADD COLUMN purpose TEXT DEFAULT 'login'").run();
+  }
+
   await db
     .prepare('CREATE INDEX IF NOT EXISTS idx_customer_otps_email_created ON customer_otps(email, created_at DESC)')
+    .run();
+
+  await db
+    .prepare(
+      `CREATE TABLE IF NOT EXISTS customer_addresses (
+        id TEXT PRIMARY KEY,
+        customer_id TEXT NOT NULL,
+        title TEXT NOT NULL DEFAULT '',
+        recipient_name TEXT NOT NULL,
+        recipient_phone TEXT NOT NULL,
+        province TEXT NOT NULL,
+        city TEXT NOT NULL,
+        address TEXT NOT NULL,
+        postal_code TEXT NOT NULL,
+        is_default INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )`
+    )
+    .run();
+
+  await db
+    .prepare(
+      'CREATE INDEX IF NOT EXISTS idx_customer_addresses_customer_id ON customer_addresses(customer_id, is_default DESC, updated_at DESC)'
+    )
     .run();
 
   await db
