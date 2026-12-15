@@ -1,0 +1,186 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  color-scheme: light;
+  --exo-canvas: #EDF1F5;
+  --exo-surface: #FAFBFD;
+  --exo-surface-2: #F1F5F9;
+  --exo-image-bg: #F3F6FA;
+  --exo-border: #DCE3EC;
+  --exo-divider: #E6ECF2;
+  --exo-text-primary: #1E293B;
+  --exo-text-body: #334155;
+  --exo-text-muted: #64748B;
+  --exo-accent: #059669;
+  --exo-accent-hover: #047857;
+  --exo-accent-soft: #ECFDF5;
+  --exo-accent-text: #047857;
+  --exo-accent-border: rgba(5, 150, 105, 0.55);
+  --exo-accent-glow: 0 0 0 rgba(5, 150, 105, 0);
+  --exo-card-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
+  --exo-card-shadow-hover: 0 10px 24px -8px rgba(15, 23, 42, 0.09);
+  --exo-zebra-even: #F8FAFC;
+  --exo-zebra-odd: #FAFBFD;
+  --exo-amber-text: #B45309;
+  --exo-amber-soft: #FEF3C7;
+  --exo-danger-text: #B91C1C;
+  --exo-danger-bg: #FEF2F2;
+  --exo-danger-border: #FECACA;
+}
+
+.dark {
+  color-scheme: dark;
+  --exo-canvas: #0B0F17;
+  --exo-surface: #131A26;
+  --exo-surface-2: #1B2434;
+  --exo-image-bg: #F8FAFC;
+  --exo-border: #253145;
+  --exo-divider: #1E293B;
+  --exo-text-primary: #F1F5F9;
+  --exo-text-body: #CBD5E1;
+  --exo-text-muted: #94A3B8;
+  --exo-accent: #10B981;
+  --exo-accent-hover: #059669;
+  --exo-accent-soft: rgba(16, 185, 129, 0.14);
+  --exo-accent-text: #34D399;
+  --exo-accent-border: rgba(16, 185, 129, 0.65);
+  --exo-accent-glow: 0 0 22px rgba(16, 185, 129, 0.16);
+  --exo-card-shadow: 0 4px 16px rgba(2, 6, 23, 0.35);
+  --exo-card-shadow-hover: 0 12px 28px -8px rgba(2, 6, 23, 0.55), 0 0 18px rgba(16, 185, 129, 0.14);
+  --exo-zebra-even: #172030;
+  --exo-zebra-odd: #131A26;
+  --exo-amber-text: #FBBF24;
+  --exo-amber-soft: rgba(245, 158, 11, 0.14);
+  --exo-danger-text: #FCA5A5;
+  --exo-danger-bg: rgba(239, 68, 68, 0.12);
+  --exo-danger-border: rgba(239, 68, 68, 0.35);
+}
+
+@layer base {
+  html {
+    font-family: 'Vazirmatn', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    scroll-behavior: smooth;
+    overflow-x: clip;
+  }
+
+  body {
+    background-color: var(--exo-canvas);
+    color: var(--exo-text-primary);
+    overflow-x: clip;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    html {
+      scroll-behavior: auto;
+    }
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+/* Ultra-fine, minimal 3px scrollbar for compact vertical lists */
+.mini-scrollbar::-webkit-scrollbar {
+  width: 3px;
+  height: 3px;
+}
+
+.mini-scrollbar::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+.mini-scrollbar::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.mini-scrollbar::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+.mini-scrollbar::-webkit-scrollbar-thumb {
+  background-color: rgba(113, 113, 122, 0.24);
+  border-radius: 9999px;
+}
+
+.mini-scrollbar:hover::-webkit-scrollbar-thumb {
+  background-color: rgba(113, 113, 122, 0.42);
+}
+
+.mini-scrollbar::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(113, 113, 122, 0.62);
+}
+
+/* Minimal, trackless, buttonless scrollbar for Chromium/Safari */
+html::-webkit-scrollbar,
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+html::-webkit-scrollbar-button,
+::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+html::-webkit-scrollbar-track,
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+html::-webkit-scrollbar-corner,
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+html::-webkit-scrollbar-thumb,
+::-webkit-scrollbar-thumb {
+  background-color: rgba(113, 113, 122, 0.28);
+  border-radius: 9999px;
+}
+
+html::-webkit-scrollbar-thumb:hover,
+::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(113, 113, 122, 0.52);
+}
+
+html::-webkit-scrollbar-thumb:active,
+::-webkit-scrollbar-thumb:active {
+  background-color: rgba(113, 113, 122, 0.72);
+}
+
+/* Firefox fallback without overriding Chromium ::-webkit-scrollbar */
+@supports not selector(::-webkit-scrollbar) {
+  html {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(113, 113, 122, 0.35) transparent;
+  }
+
+  .mini-scrollbar {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(113, 113, 122, 0.25) transparent;
+  }
+}

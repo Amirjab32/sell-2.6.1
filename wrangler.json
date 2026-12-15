@@ -1,0 +1,35 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "exo-tech-storefront",
+  "main": "worker/index.ts",
+  "compatibility_date": "2025-03-01",
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": [
+      "/api/*",
+      "/",
+      "/product/*",
+      "/sitemap.xml",
+      "/robots.txt",
+      "/aدmin",
+      "/aدmin/*",
+      "/a%D8%AFmin",
+      "/a%D8%AFmin/*",
+      "/a%d8%afmin",
+      "/a%d8%afmin/*"
+    ]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "exo_tech_storefront_db",
+      "database_id": "50d9b7bf-276f-4157-af56-080b509659dc",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "vars": {
+    "APP_ENV": "production"
+  }
+}
