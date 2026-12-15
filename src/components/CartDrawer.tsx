@@ -1,4 +1,5 @@
 import { ArrowLeft, Minus, Plus, ShoppingBag, ShoppingCart, Trash2, X } from 'lucide-react';
+import { useEffect } from 'react';
 import { calculateShippingToman, formatTomanNumber, toPersianDigits } from '../lib/format';
 import { getCartSubtotalToman, getCartTotalCount, MAX_ITEM_QUANTITY } from '../lib/cart';
 import type { CartItem, CheckoutSettings } from '../types/catalog';
@@ -25,6 +26,17 @@ export function CartDrawer({
   onNavigateProduct,
   onProceedToCheckout,
 }: CartDrawerProps) {
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onClose]);
+
   if (!isOpen) return null;
 
   const totalCount = getCartTotalCount(items);

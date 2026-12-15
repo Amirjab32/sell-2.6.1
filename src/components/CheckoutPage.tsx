@@ -104,7 +104,15 @@ export function CheckoutPage({
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!customer) return;
+    if (!customer) {
+      setRecipientName('');
+      setRecipientPhone('');
+      setProvince('');
+      setCity('');
+      setPostalCode('');
+      setAddress('');
+      return;
+    }
     setRecipientName((prev) => prev || customer.full_name || '');
     setRecipientPhone((prev) => prev || customer.phone || '');
     setProvince((prev) => prev || customer.province || '');

@@ -323,7 +323,18 @@ export default function App() {
     if (metaDesc) {
       metaDesc.setAttribute('content', nextDesc);
     }
-  }, [isAdminPage, productSlug, selectedCategory, selectedBrand, debouncedQuery]);
+  }, [
+    isAdminPage,
+    isUtilityPage,
+    isCheckoutPage,
+    isMockPaymentPage,
+    isOrderResultPage,
+    isOrdersPage,
+    productSlug,
+    selectedCategory,
+    selectedBrand,
+    debouncedQuery,
+  ]);
 
   const syncCatalogUrl = useCallback(
     (
@@ -751,7 +762,8 @@ export default function App() {
             onOpenOrderInquiry={(product) => setInquiryProduct(product)}
             onAddToCart={handleAddToCart}
             cartQuantity={
-              cartItems.find((item) => item.slug === productSlug)?.quantity ?? 0
+              cartItems.find((item) => item.slug === productSlug || item.productId === productSlug)
+                ?.quantity ?? 0
             }
             onOpenCart={() => setCartOpen(true)}
             onSiteSettingsLoaded={setSiteSettings}
